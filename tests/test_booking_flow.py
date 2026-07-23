@@ -6,9 +6,13 @@ from bot.keyboards import (
     CHOOSE_SKETCH_BUTTON,
     CONFIRM_CREATE_REQUEST_BUTTON,
     MAIN_MENU_BUTTON,
+    NEED_SKETCH_BUTTON,
+    MY_SKETCH_BUTTON,
     NO_SKETCH_REQUEST_BUTTON,
+    SEND_MY_SKETCH_BUTTON,
     build_booking_menu_keyboard,
     build_custom_sketch_menu_keyboard,
+    build_need_sketch_menu_keyboard,
     master_menu_kb,
 )
 from bot.states import AppointmentState, BookingState
@@ -89,29 +93,62 @@ async def test_booking_back_returns_admin_keyboard(monkeypatch) -> None:
 
 
 @pytest.mark.anyio
-async def test_choose_sketch_opens_existing_catalog(monkeypatch) -> None:
-    called = {}
+async def test_need_sketch_opens_no_sketch_menu() -> None:
+    state = FakeState()
+    message = FakeMessage(NEED_SKETCH_BUTTON)
 
-    async def fake_start_sketch_catalog(message, state, session):
-        called["message"] = message
-        called["state"] = state
-        called["session"] = session
-
-    monkeypatch.setattr(
-        "bot.handlers.appointments.start_sketch_catalog",
-        fake_start_sketch_catalog,
+    await appointments.choose_booking_action(
+        message=message,
+        state=state,
+        session=None,
     )
 
+    assert state.clear_called is True
+    assert state.current_state == BookingState.choosing_need_sketch_action
+    assert message.answers == [
+        (
+            "Можно записаться без эскиза или написать мастеру.",
+            build_need_sketch_menu_keyboard(),
+        )
+    ]
+
+
+@pytest.mark.anyio
+async def test_have_sketch_opens_custom_sketch_menu() -> None:
+    state = FakeState()
+    message = FakeMessage(MY_SKETCH_BUTTON)
+
+    await appointments.choose_booking_action(
+        message=message,
+        state=state,
+        session=None,
+    )
+
+    assert state.clear_called is True
+    assert state.current_state == BookingState.choosing_custom_sketch_action
+    assert message.answers == [
+        (
+            "Вы можете отправить свой эскиз или написать мастеру.",
+            build_custom_sketch_menu_keyboard(),
+        )
+    ]
+
+
+@pytest.mark.anyio
+async def test_old_choose_sketch_button_does_not_open_catalog() -> None:
     state = FakeState()
     message = FakeMessage(CHOOSE_SKETCH_BUTTON)
 
     await appointments.choose_booking_action(
         message=message,
         state=state,
-        session="session",
+        session=None,
     )
 
-    assert called == {"message": message, "state": state, "session": "session"}
+    assert state.current_state is None
+    assert message.answers == [
+        ("Выберите действие кнопкой.", build_booking_menu_keyboard())
+    ]
 
 
 @pytest.mark.anyio
@@ -127,7 +164,7 @@ async def test_no_sketch_booking_starts_appointment_date_selection(monkeypatch) 
     state = FakeState()
     message = FakeMessage(NO_SKETCH_REQUEST_BUTTON)
 
-    await appointments.choose_booking_action(
+    await appointments.choose_need_sketch_action(
         message=message,
         state=state,
         session=None,
@@ -155,6 +192,23 @@ async def test_custom_sketch_rejects_non_photo() -> None:
             "Отправьте фото эскиза, чтобы продолжить.",
             build_custom_sketch_menu_keyboard(),
         )
+    ]
+
+
+@pytest.mark.anyio
+async def test_custom_sketch_photo_button_waits_for_photo() -> None:
+    state = FakeState()
+    message = FakeMessage(SEND_MY_SKETCH_BUTTON)
+
+    await appointments.choose_custom_sketch_action(
+        message=message,
+        state=state,
+        session=None,
+    )
+
+    assert state.current_state == BookingState.waiting_custom_sketch_photo
+    assert message.answers == [
+        ("Отправьте фото вашего эскиза.", build_custom_sketch_menu_keyboard())
     ]
 
 
@@ -203,7 +257,6 @@ async def test_show_booking_menu_enters_booking_state() -> None:
 @pytest.mark.parametrize(
     ("request_type", "sketch_id", "photo_file_id"),
     [
-        ("catalog_sketch", 7, None),
         ("custom_sketch", None, "photo"),
         ("no_sketch", None, None),
     ],

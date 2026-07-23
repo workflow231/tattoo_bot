@@ -17,7 +17,7 @@ def test_client_text_service_uses_defaults() -> None:
     assert "Заявка создана" in service.appointment_created()
     assert "Ваша заявка отклонена." in service.appointment_rejected()
     assert "Сессия устарела." in service.stale_session()
-    assert service.my_socials() == "Соц сети еще не добавленны"
+    assert service.my_socials() == "ТГК еще не добавлен"
     assert service.text("booking_menu_prompt") == "Выберите вариант записи:"
     assert (
         service.format_text("appointment_choose_date", month_title="Июль 2026")

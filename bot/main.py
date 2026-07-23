@@ -8,13 +8,11 @@ from aiohttp import web
 
 from bot.handlers.admin_calendar import router as admin_calendar_router
 from bot.handlers.admin_appointments import router as admin_appointments_router
-from bot.handlers.admin_sketches import router as admin_sketches_router
 from bot.handlers.admin_working_hours import router as admin_working_hours_router
 from bot.handlers.appointments import router as appointments_router
 from bot.handlers.client_calendar import router as client_calendar_router
 from bot.handlers.menu import router as menu_router
 from bot.handlers.start import router as start_router
-from bot.handlers.sketch_catalog_handler import router as sketch_catalog_router
 
 from dotenv import load_dotenv
 
@@ -67,11 +65,9 @@ def _include_routers(dp: Dispatcher) -> None:
     dp.include_router(start_router)
     dp.include_router(admin_calendar_router)
     dp.include_router(admin_appointments_router)
-    dp.include_router(admin_sketches_router)
     dp.include_router(admin_working_hours_router)
     dp.include_router(client_calendar_router)
     dp.include_router(appointments_router)
-    dp.include_router(sketch_catalog_router)
     dp.include_router(menu_router)
 
 

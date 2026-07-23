@@ -41,10 +41,11 @@ DEFAULT_TEXTS = {
         "Если планы изменились — напишите мастеру заранее."
     ),
     "stale_session": "Сессия устарела. Откройте нужный раздел заново.",
-    "my_socials": "Соц сети еще не добавленны",
+    "my_socials": "ТГК еще не добавлен",
     "main_menu": "Главное меню",
     "choose_action": "Выберите действие кнопкой.",
     "booking_menu_prompt": "Выберите вариант записи:",
+    "need_sketch_menu_prompt": "Можно записаться без эскиза или написать мастеру.",
     "custom_sketch_menu_prompt": (
         "Вы можете отправить свой эскиз или написать мастеру."
     ),
@@ -128,7 +129,7 @@ DEFAULT_TEXTS = {
     "catalog_choose_style_title": "Выберите стиль",
     "catalog_choose_sketch_title": "Выберите эскиз",
     "catalog_page_title": "{title}: страница {page} из {pages}",
-    "client_calendar_opened": "Календарь мастера открыт.",
+    "client_calendar_opened": "Свободные окошки открыты.",
     "client_calendar_use_inline_buttons": "Используйте inline-кнопки календаря.",
     "client_calendar_no_slots": "На эту дату свободных слотов нет.",
     "client_calendar_day_slots": (
@@ -138,7 +139,7 @@ DEFAULT_TEXTS = {
         "Запись создаётся через меню записи."
     ),
     "client_calendar_month": (
-        "Календарь мастера: {month_title}\n\n"
+        "Свободные окошки: {month_title}\n\n"
         "Можно посмотреть свободные слоты.\n"
         "Запись создаётся через меню записи."
     ),

@@ -13,14 +13,13 @@ from bot.keyboards import (
     CHANGE_COMMENT_BUTTON,
     CHANGE_DATE_BUTTON,
     CHANGE_TIME_BUTTON,
-    CHOOSE_SKETCH_BUTTON,
     CONFIRM_CREATE_REQUEST_BUTTON,
-    CREATE_REQUEST_BUTTON,
     CHAT_WITH_MASTER_BUTTON,
     APPOINTMENT_NEXT_MONTH_BUTTON,
     APPOINTMENT_PREVIOUS_MONTH_BUTTON,
     APPOINTMENT_LIST_PAGE_SIZE,
     MAIN_MENU_BUTTON,
+    NEED_SKETCH_BUTTON,
     MY_SKETCH_BUTTON,
     MY_APPOINTMENTS_BUTTON,
     NEXT_PAGE_BUTTON,
@@ -35,18 +34,16 @@ from bot.keyboards import (
     build_appointment_time_keyboard,
     build_booking_menu_keyboard,
     build_custom_sketch_menu_keyboard,
+    build_need_sketch_menu_keyboard,
     build_my_appointment_card_keyboard,
     build_my_appointments_keyboard,
     client_menu_kb,
-    sketch_card_kb,
 )
-from bot.handlers.sketch_catalog_handler import start_sketch_catalog
 from bot.menu_utils import get_main_menu_for_message
 from bot.states import (
     AppointmentState,
     BookingState,
     MyAppointmentsState,
-    SketchCatalogState,
 )
 from services.appointment_service import (
     TIME_FORMAT,
@@ -82,14 +79,37 @@ async def choose_booking_action(
         )
         return
 
-    if message.text == CHOOSE_SKETCH_BUTTON:
-        await start_sketch_catalog(message=message, state=state, session=session)
+    if message.text == NEED_SKETCH_BUTTON:
+        await _send_need_sketch_menu(message=message, state=state)
+        return
+
+    if message.text == MY_SKETCH_BUTTON:
+        await _send_custom_sketch_menu(message=message, state=state)
+        return
+
+    await message.answer(
+        ClientTextService().text("choose_action"),
+        reply_markup=build_booking_menu_keyboard(),
+    )
+
+
+@router.message(BookingState.choosing_need_sketch_action)
+async def choose_need_sketch_action(
+    message: Message,
+    state: FSMContext,
+    session: AsyncSession,
+):
+    if await _handle_common_navigation(message=message, state=state, session=session):
+        return
+
+    if message.text == BACK_BUTTON:
+        await _send_booking_menu(message=message, state=state)
         return
 
     if message.text == CHAT_WITH_MASTER_BUTTON:
         await message.answer(
             MasterContactService().get_contact_text(),
-            reply_markup=build_booking_menu_keyboard(),
+            reply_markup=build_need_sketch_menu_keyboard(),
         )
         return
 
@@ -102,13 +122,9 @@ async def choose_booking_action(
         )
         return
 
-    if message.text == MY_SKETCH_BUTTON:
-        await _send_custom_sketch_menu(message=message, state=state)
-        return
-
     await message.answer(
         ClientTextService().text("choose_action"),
-        reply_markup=build_booking_menu_keyboard(),
+        reply_markup=build_need_sketch_menu_keyboard(),
     )
 
 
@@ -298,31 +314,6 @@ async def view_my_appointment_action(
             message=message,
             state=state,
         ),
-    )
-
-
-@router.message(SketchCatalogState.sketch_selected, F.text == CREATE_REQUEST_BUTTON)
-async def start_appointment_creation(
-    message: Message,
-    state: FSMContext,
-    session: AsyncSession,
-):
-    data = await state.get_data()
-
-    if not data.get("sketch_id"):
-        await message.answer(
-            ClientTextService().text("appointment_sketch_missing"),
-            reply_markup=get_main_menu_for_message(session=session, message=message),
-        )
-        return
-
-    await _start_appointment_date_selection(
-        session=session,
-        message=message,
-        state=state,
-        request_type="catalog_sketch",
-        sketch_id=int(data["sketch_id"]),
-        back_target="sketch_card",
     )
 
 
@@ -795,6 +786,15 @@ async def _send_booking_menu(message: Message, state: FSMContext) -> None:
     )
 
 
+async def _send_need_sketch_menu(message: Message, state: FSMContext) -> None:
+    await state.clear()
+    await state.set_state(BookingState.choosing_need_sketch_action)
+    await message.answer(
+        ClientTextService().text("need_sketch_menu_prompt"),
+        reply_markup=build_need_sketch_menu_keyboard(),
+    )
+
+
 async def _send_custom_sketch_menu(message: Message, state: FSMContext) -> None:
     await state.clear()
     await state.set_state(BookingState.choosing_custom_sketch_action)
@@ -811,16 +811,12 @@ async def _handle_appointment_date_back(
     data = await state.get_data()
     back_target = data.get("appointment_back_target")
 
-    if back_target == "sketch_card":
-        await state.set_state(SketchCatalogState.sketch_selected)
-        await message.answer(
-            ClientTextService().text("appointment_back_to_sketch_card"),
-            reply_markup=sketch_card_kb,
-        )
-        return
-
     if back_target == "custom_sketch":
         await _send_custom_sketch_menu(message=message, state=state)
+        return
+
+    if back_target == "no_sketch":
+        await _send_need_sketch_menu(message=message, state=state)
         return
 
     await _send_booking_menu(message=message, state=state)

@@ -1,11 +1,11 @@
 # Tattoo Bot
 
-Aiogram Telegram bot for tattoo sketch requests.
+Aiogram Telegram bot for Arina appointment requests.
 
 ## Runtime
 
-- `main` is the Railway/webhook deployment branch and has no Tailscale/Funnel
-  service or Tailscale env variables.
+- `Arina_bot` is based on the Railway/webhook deployment branch and has no
+  Tailscale/Funnel service or Tailscale env variables.
 - `tailscale-funnel` keeps the alternative Docker Compose deployment with
   Tailscale/Funnel.
 - Bot mode: webhook by default, polling fallback via `BOT_MODE=polling`.
@@ -20,32 +20,34 @@ Aiogram Telegram bot for tattoo sketch requests.
 
 ## Main Flows
 
-- Clients start from the `Запись` button and choose one of three request types:
-  catalog sketch, custom sketch photo, or request without a sketch.
-- `Выбрать эскиз` opens the existing sketch catalog flow.
-- The sketch card has `Создать заявку`, `Чат с мастером`, `Назад`, and
-  `Главное меню`; there is no separate `Оставить комментарий` button on the
-  sketch card.
-- For `Мой эскиз`, the bot accepts only a Telegram photo and attaches it to the
-  appointment request. The master sees that photo next to the admin appointment
-  card.
-- Clients can view the master calendar, see their requests, contact the master,
-  and open `Мои соцсети`.
+- Client main menu has `Запись`, `Посмотреть свободные окошки`, `Мои заявки`,
+  and `Мой ТГК`.
+- Clients start from the `Запись` button and choose `Нужен эскиз` or
+  `Есть эскиз`.
+- `Нужен эскиз` lets the client create a request without a sketch or open
+  `Чат с мастером`.
+- `Есть эскиз` accepts only a Telegram photo, attaches it to the appointment
+  request, or lets the client open `Чат с мастером`.
+- The client sketch catalog is not part of the Arina flow.
+- The master sees client sketch photos next to admin appointment cards.
+- Clients can view free slots, see their requests, and open `Мой ТГК`.
 - The client calendar is view-only: booking starts from the `Запись` menu.
 - Appointment slots are treated as busy for both `pending` and `confirmed`
   appointments. `rejected` and `cancelled` appointments free the slot.
 - The master can view appointments, manage the appointment calendar, configure
-  working hours, and manage sketches.
-- When adding a sketch, the master chooses or creates a style, fills sketch fields, reviews the summary, and saves it.
+  working hours, and process requests.
+- Admin style/sketch management is disabled in this branch.
+- This branch does not change the database schema and does not require a
+  migration.
 
 ## Deployment
 
-### Railway / main
+### Railway / Arina_bot
 
-Use the `main` branch for Railway deployment. Set the same env variables as in
-`.env.example` in Railway variables. Railway provides the public HTTPS endpoint;
-set `WEBHOOK_URL` to that public URL and keep `WEBHOOK_PATH` aligned with the
-bot route.
+Use the `Arina_bot` branch for this bot variant. Set the same env variables as
+in `.env.example` in Railway variables. Railway provides the public HTTPS
+endpoint; set `WEBHOOK_URL` to that public URL and keep `WEBHOOK_PATH` aligned
+with the bot route.
 
 The app starts with:
 
@@ -88,8 +90,8 @@ with Telegram and validates Telegram's webhook secret header using
 `WEBHOOK_SECRET_TOKEN`. An external HTTPS reverse proxy should expose the same
 public `WEBHOOK_URL` and forward requests to the bot service.
 
-The `main` branch Docker Compose file contains only `bot` and `redis`. It does
-not contain Tailscale/Funnel wiring. Use the `tailscale-funnel` branch when a
+This branch Docker Compose file contains only `bot` and `redis`. It does not
+contain Tailscale/Funnel wiring. Use the `tailscale-funnel` branch when a
 Tailscale Funnel container is required.
 
 SQLite data is stored in the `tattoo_bot_data` Docker volume at
@@ -109,6 +111,10 @@ last fallback is fixed UTC+3 for the default `Europe/Moscow` setting.
 Client-facing text can be customized in `config/client_texts.json`. The file is
 loaded by the bot on startup/use and already contains the default texts.
 
+In `Arina_bot`, the active client flow does not use the sketch catalog. The
+`catalog_*` text keys are kept only because the internal legacy catalog code
+still exists, but its routers are not registered in this branch.
+
 Supported keys:
 
 - `welcome_new_user`
@@ -124,6 +130,7 @@ Supported keys:
 - `main_menu`
 - `choose_action`
 - `booking_menu_prompt`
+- `need_sketch_menu_prompt`
 - `custom_sketch_menu_prompt`
 - `custom_sketch_photo_prompt`
 - `custom_sketch_photo_required`
@@ -196,7 +203,7 @@ Limitations:
 
 - Telegram messages are limited to 4096 characters.
 - Empty, too long, missing, or invalid text values fall back to built-in defaults.
-- Default `my_socials` text is `Соц сети еще не добавленны`.
+- Default `my_socials` text is `ТГК еще не добавлен`.
 - Do not use unknown placeholders or positional placeholders such as `{}`.
 - HTML/Markdown parse mode is not enabled for custom texts.
 - Do not put tokens, passwords, webhook secrets, or deployment auth keys in this

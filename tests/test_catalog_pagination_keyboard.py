@@ -6,6 +6,7 @@ from bot.keyboards import (
     CATALOG_BUTTON,
     CHAT_WITH_MASTER_BUTTON,
     CHOOSE_SKETCH_BUTTON,
+    CLIENT_CALENDAR_BUTTON,
     CREATE_REQUEST_BUTTON,
     DELETE_SKETCH_BUTTON,
     DELETE_STYLE_BUTTON,
@@ -17,7 +18,9 @@ from bot.keyboards import (
     EDIT_SKETCH_STATUS_BUTTON,
     EDIT_SKETCH_STYLE_BUTTON,
     EDIT_STYLE_BUTTON,
+    NEED_SKETCH_BUTTON,
     MY_SKETCH_BUTTON,
+    MY_APPOINTMENTS_BUTTON,
     MY_SOCIALS_BUTTON,
     NEXT_PAGE_BUTTON,
     NO_SKETCH_REQUEST_BUTTON,
@@ -27,6 +30,7 @@ from bot.keyboards import (
     build_admin_sketch_edit_fields_keyboard,
     build_booking_menu_keyboard,
     build_custom_sketch_menu_keyboard,
+    build_need_sketch_menu_keyboard,
     build_sketches_reply_keyboard,
     build_styles_reply_keyboard,
     client_menu_kb,
@@ -107,9 +111,14 @@ def test_master_menu_does_not_show_chat_with_master() -> None:
 
 
 def test_main_menus_show_booking_entry() -> None:
-    assert CATALOG_BUTTON in _keyboard_texts(client_menu_kb)
+    client_texts = _keyboard_texts(client_menu_kb)
+
+    assert CATALOG_BUTTON in client_texts
     assert CATALOG_BUTTON in _keyboard_texts(master_menu_kb)
-    assert MY_SOCIALS_BUTTON in _keyboard_texts(client_menu_kb)
+    assert CLIENT_CALENDAR_BUTTON in client_texts
+    assert MY_APPOINTMENTS_BUTTON in client_texts
+    assert MY_SOCIALS_BUTTON in client_texts
+    assert CHAT_WITH_MASTER_BUTTON not in client_texts
     assert "Мои соцсети" not in _keyboard_texts(client_menu_kb)
     assert "Каталог эскизов" not in _keyboard_texts(client_menu_kb)
     assert "Каталог эскизов" not in _keyboard_texts(master_menu_kb)
@@ -118,10 +127,18 @@ def test_main_menus_show_booking_entry() -> None:
 def test_booking_menu_shows_request_type_actions() -> None:
     texts = _keyboard_texts(build_booking_menu_keyboard())
 
+    assert NEED_SKETCH_BUTTON in texts
     assert MY_SKETCH_BUTTON in texts
-    assert CHOOSE_SKETCH_BUTTON in texts
-    assert CHAT_WITH_MASTER_BUTTON in texts
+    assert CHOOSE_SKETCH_BUTTON not in texts
+    assert CHAT_WITH_MASTER_BUTTON not in texts
+    assert NO_SKETCH_REQUEST_BUTTON not in texts
+
+
+def test_need_sketch_menu_shows_no_sketch_and_contact_actions() -> None:
+    texts = _keyboard_texts(build_need_sketch_menu_keyboard())
+
     assert NO_SKETCH_REQUEST_BUTTON in texts
+    assert CHAT_WITH_MASTER_BUTTON in texts
 
 
 def test_custom_sketch_menu_shows_photo_action() -> None:
@@ -131,10 +148,10 @@ def test_custom_sketch_menu_shows_photo_action() -> None:
     assert CHAT_WITH_MASTER_BUTTON in texts
 
 
-def test_master_menu_shows_sketches_section_instead_of_direct_add_button() -> None:
+def test_master_menu_hides_sketch_management() -> None:
     texts = _keyboard_texts(master_menu_kb)
 
-    assert ADMIN_SKETCHES_BUTTON in texts
+    assert ADMIN_SKETCHES_BUTTON not in texts
     assert ADD_SKETCH_BUTTON not in texts
 
 

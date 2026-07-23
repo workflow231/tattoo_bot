@@ -10,6 +10,7 @@ class SketchCatalogState(StatesGroup):
 
 class BookingState(StatesGroup):
     choosing_action = State()
+    choosing_need_sketch_action = State()
     choosing_custom_sketch_action = State()
     waiting_custom_sketch_photo = State()
 

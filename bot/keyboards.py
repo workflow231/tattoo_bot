@@ -13,10 +13,11 @@ BACK_BUTTON = "⬅️ Назад"
 MAIN_MENU_BUTTON = "🏠 Главное меню"
 CATALOG_BUTTON = "Запись"
 
-MY_SKETCH_BUTTON = "Мой эскиз"
+NEED_SKETCH_BUTTON = "Нужен эскиз"
+MY_SKETCH_BUTTON = "Есть эскиз"
 CHOOSE_SKETCH_BUTTON = "Выбрать эскиз"
-SEND_MY_SKETCH_BUTTON = "Пришлите ваш эскиз"
-NO_SKETCH_REQUEST_BUTTON = "Заявка без эскиза"
+SEND_MY_SKETCH_BUTTON = "Скинуть эскиз"
+NO_SKETCH_REQUEST_BUTTON = "Записаться без эскиза"
 CREATE_REQUEST_BUTTON = "📝 Создать заявку"
 CHAT_WITH_MASTER_BUTTON = "👨‍🎨 Чат с мастером"
 PREVIOUS_PAGE_BUTTON = "⬅️ Страница"
@@ -24,7 +25,7 @@ NEXT_PAGE_BUTTON = "Страница ➡️"
 CATALOG_PAGE_SIZE = 10
 APPOINTMENT_LIST_PAGE_SIZE = 10
 MY_APPOINTMENTS_BUTTON = "Мои заявки"
-MY_SOCIALS_BUTTON = "Соцсети"
+MY_SOCIALS_BUTTON = "Мой ТГК"
 CANCEL_APPOINTMENT_BUTTON = "Отменить заявку"
 ADMIN_APPOINTMENTS_BUTTON = "Заявки"
 ADMIN_SKETCHES_BUTTON = "Эскизы"
@@ -33,7 +34,7 @@ DELETE_STYLE_BUTTON = "Удалить стиль"
 EDIT_STYLE_BUTTON = "Изменить стиль"
 DELETE_SKETCH_BUTTON = "Удалить эскиз"
 EDIT_SKETCH_BUTTON = "Изменить эскиз"
-CLIENT_CALENDAR_BUTTON = "Календарь"
+CLIENT_CALENDAR_BUTTON = "Посмотреть свободные окошки"
 CALENDAR_BUTTON = "Календарь с записями"
 WORKING_HOURS_BUTTON = "Рабочее время"
 SHOW_WORKING_HOURS_RULES_BUTTON = "Показать правила"
@@ -106,11 +107,23 @@ def build_booking_menu_keyboard() -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(
         keyboard=[
             [
+                KeyboardButton(text=NEED_SKETCH_BUTTON),
                 KeyboardButton(text=MY_SKETCH_BUTTON),
-                KeyboardButton(text=CHOOSE_SKETCH_BUTTON),
             ],
-            [KeyboardButton(text=CHAT_WITH_MASTER_BUTTON)],
+            [
+                KeyboardButton(text=BACK_BUTTON),
+                KeyboardButton(text=MAIN_MENU_BUTTON),
+            ],
+        ],
+        resize_keyboard=True,
+    )
+
+
+def build_need_sketch_menu_keyboard() -> ReplyKeyboardMarkup:
+    return ReplyKeyboardMarkup(
+        keyboard=[
             [KeyboardButton(text=NO_SKETCH_REQUEST_BUTTON)],
+            [KeyboardButton(text=CHAT_WITH_MASTER_BUTTON)],
             [
                 KeyboardButton(text=BACK_BUTTON),
                 KeyboardButton(text=MAIN_MENU_BUTTON),
@@ -952,9 +965,6 @@ client_menu_kb = ReplyKeyboardMarkup(
             KeyboardButton(text=MY_APPOINTMENTS_BUTTON),
             KeyboardButton(text=MY_SOCIALS_BUTTON),
         ],
-        [
-            KeyboardButton(text=CHAT_WITH_MASTER_BUTTON),
-        ],
     ],
     resize_keyboard=True,
 )
@@ -967,7 +977,6 @@ master_menu_kb = ReplyKeyboardMarkup(
         ],
         [
             KeyboardButton(text=ADMIN_APPOINTMENTS_BUTTON),
-            KeyboardButton(text=ADMIN_SKETCHES_BUTTON),
         ],
         [
             KeyboardButton(text=WORKING_HOURS_BUTTON),
