@@ -36,7 +36,7 @@ services:
   bot:
     build:
       context: .
-    command: sh -c "python -m scripts.migrate && python -m bot.main"
+    command: ["python", "-m", "bot.main"]
     environment:
       BOT_TOKEN: ${BOT_TOKEN:-}
       BOT_MODE: ${BOT_MODE:-webhook}
@@ -45,6 +45,7 @@ services:
       ADMIN_IDS: ${ADMIN_IDS:-}
       REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       SQL_ECHO: ${SQL_ECHO:-false}
+      BOT_TIMEZONE: ${BOT_TIMEZONE:-Europe/Moscow}
       MASTER_CONTACT: ${MASTER_CONTACT:-}
       WEBHOOK_URL: ${WEBHOOK_URL:-}
       WEBHOOK_PATH: ${WEBHOOK_PATH:-/webhook}
