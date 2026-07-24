@@ -84,9 +84,13 @@ Docker Desktop, or compose logs.
 SQLite data is stored on the server in `${DATA_DIR:-./data}` and mounted into
 the bot container at `/app/data`. With the default values, the database file is
 created at `./data/tattoo_bot.db` on the host and at `/app/data/tattoo_bot.db`
-inside the container. Redis data is stored in the `redis_data` Docker volume.
-Tailscale state is stored in the `tailscale_state` volume. Do not commit `data/`
-or `.db` files.
+inside the container. The bot container prepares `/app/data` and `/app/logs` for
+the internal `bot` user during startup, so a fresh bind-mounted data directory
+can be used without manual container-side `chown`. Redis data is stored in the
+`redis_data` Docker volume. Tailscale state is stored in the `tailscale_state`
+volume. Treat the SQLite directory and backups as sensitive: appointment records
+can include Telegram user IDs, usernames, comments, and Telegram `file_id`
+values for client sketch photos. Do not commit `data/` or `.db` files.
 
 ## Service UI Mode
 
