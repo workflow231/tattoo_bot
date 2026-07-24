@@ -1154,6 +1154,8 @@ Funnel:
 - при дефолтных значениях файл БД создаётся на сервере как
   `./data/tattoo_bot.db`, внутри контейнера путь остаётся
   `/app/data/tattoo_bot.db`;
+- entrypoint контейнера перед запуском Python создаёт `/app/data` и `/app/logs`
+  и отдаёт их внутреннему пользователю `bot`;
 - `bot` зависит от healthy `tailscale` и `redis`;
 - миграции применяются внутри `bot.main` перед стартом webhook/polling.
 

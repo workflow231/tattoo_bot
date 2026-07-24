@@ -10,7 +10,7 @@ from sqlalchemy import text
 from alembic import context
 from db.session import Base
 import db.models  # noqa: F401
-from scripts.migrate import baseline_legacy_sqlite_connection
+from scripts.migrate import baseline_legacy_sqlite_connection, ensure_sqlite_parent_dir
 
 # this is the Alembic Config object, which provides
 # access to the values within the .ini file in use.
@@ -40,6 +40,7 @@ def get_db_path() -> Path:
 
 
 DB_PATH = get_db_path()
+ensure_sqlite_parent_dir(DB_PATH)
 ALEMBIC_DB_URL = f"sqlite:///{DB_PATH.as_posix()}"
 
 config.set_main_option("sqlalchemy.url", ALEMBIC_DB_URL)

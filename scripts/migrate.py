@@ -19,6 +19,7 @@ APPOINTMENT_REQUEST_TYPE_REVISION = "6d3e5b8a2c41"
 
 def main() -> None:
     db_path = _get_db_path()
+    ensure_sqlite_parent_dir(db_path)
 
     if db_path.exists():
         _stamp_legacy_sqlite_database(db_path)
@@ -41,6 +42,10 @@ def _get_db_path() -> Path:
         db_path = PROJECT_ROOT / db_path
 
     return db_path.resolve()
+
+
+def ensure_sqlite_parent_dir(db_path: Path) -> None:
+    db_path.parent.mkdir(parents=True, exist_ok=True)
 
 
 def _stamp_legacy_sqlite_database(db_path: Path) -> None:

@@ -15,6 +15,7 @@ from scripts.migrate import (
     _get_indexes,
     _get_tables,
     baseline_legacy_sqlite_connection,
+    ensure_sqlite_parent_dir,
 )
 from sqlalchemy import create_engine, text
 
@@ -212,6 +213,29 @@ def test_alembic_upgrade_handles_existing_legacy_tables(tmp_path):
     assert appointment_columns["request_type"][3] == 1
     assert "client_sketch_photo_file_id" in appointment_columns
     assert revision == APPOINTMENT_REQUEST_TYPE_REVISION
+
+
+def test_ensure_sqlite_parent_dir_creates_nested_directory(tmp_path):
+    db_path = tmp_path / "nested" / "data" / "tattoo_bot.db"
+
+    ensure_sqlite_parent_dir(db_path)
+
+    assert db_path.parent.is_dir()
+    assert not db_path.exists()
+
+
+def test_alembic_upgrade_creates_missing_db_parent_directory(tmp_path):
+    db_path = tmp_path / "missing" / "data" / "tattoo_bot.db"
+    env = {**os.environ, "DB_PATH": str(db_path)}
+
+    subprocess.run(
+        ["alembic", "upgrade", "head"],
+        cwd=PROJECT_ROOT,
+        env=env,
+        check=True,
+    )
+
+    assert db_path.exists()
 
 
 def _create_base_tables(connection: sqlite3.Connection) -> None:
