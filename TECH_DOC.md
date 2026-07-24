@@ -23,9 +23,8 @@
 - напоминания за день до подтверждённой записи;
 - webhook mode по умолчанию.
 
-`Arina_bot` — ветка для Railway/webhook deployment без Tailscale/Funnel.
-Ветка `tailscale-funnel` хранит альтернативный Docker Compose deployment с
-Tailscale Funnel.
+`Arina_bot` — ветка для Docker Compose deployment через Tailscale Funnel.
+`main` остаётся Railway/webhook deployment без Tailscale/Funnel.
 
 Ветка `Arina_bot` не меняет схему БД и не требует отдельной миграции.
 Внутренние модели `Style`/`Sketch` и legacy-код каталога остаются в проекте, но
@@ -1121,17 +1120,24 @@ AdminCalendarState.choosing_slot
 
 ## 33. Deployment
 
-`Arina_bot` используется для Railway/webhook deployment:
+`Arina_bot` используется для Docker Compose deployment через Tailscale Funnel:
 
 - `BOT_MODE=webhook` по умолчанию;
 - `WEBHOOK_URL`, `WEBHOOK_PATH`, `WEBHOOK_SECRET_TOKEN`,
   `WEBHOOK_HOST`, `WEBHOOK_PORT` остаются актуальными;
-- Tailscale/Funnel service, volume и env-переменные отсутствуют;
+- Docker Compose содержит `tailscale` service, `tailscale_state` volume,
+  `TS_AUTHKEY`, `TAILSCALE_HOSTNAME`;
+- SQLite хранится в директории сервера `${DATA_DIR:-./data}` и монтируется в
+  контейнер как `/app/data`;
+- при дефолтных значениях файл БД создаётся на сервере как
+  `./data/tattoo_bot.db`, внутри контейнера путь остаётся
+  `/app/data/tattoo_bot.db`;
+- `bot` зависит от healthy `tailscale` и `redis`;
 - миграции применяются внутри `bot.main` перед стартом webhook/polling;
 - изменения Arina-flow не добавляют новую миграцию БД.
 
-Docker Compose в `Arina_bot` содержит только `bot` и `redis`. Если нужен
-deployment через Tailscale Funnel, использовать ветку `tailscale-funnel`.
+Docker Compose в `main` содержит только `bot` и `redis`; Tailscale wiring
+остаётся в ветках `Arina_bot`, `solon-service` и `tailscale-funnel`.
 
 ## 34. Критерии готовности
 

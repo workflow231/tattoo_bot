@@ -4,10 +4,8 @@ Aiogram Telegram bot for Arina appointment requests.
 
 ## Runtime
 
-- `Arina_bot` is based on the Railway/webhook deployment branch and has no
-  Tailscale/Funnel service or Tailscale env variables.
-- `tailscale-funnel` keeps the alternative Docker Compose deployment with
-  Tailscale/Funnel.
+- `Arina_bot` uses Docker Compose deployment through Tailscale/Funnel.
+- `main` remains the Railway/webhook deployment branch without Tailscale/Funnel.
 - Bot mode: webhook by default, polling fallback via `BOT_MODE=polling`.
 - Database: SQLite via `DB_PATH`.
 - FSM storage: Redis via `REDIS_URL`.
@@ -42,12 +40,9 @@ Aiogram Telegram bot for Arina appointment requests.
 
 ## Deployment
 
-### Railway / Arina_bot
+### Railway / main
 
-Use the `Arina_bot` branch for this bot variant. Set the same env variables as
-in `.env.example` in Railway variables. Railway provides the public HTTPS
-endpoint; set `WEBHOOK_URL` to that public URL and keep `WEBHOOK_PATH` aligned
-with the bot route.
+Use the `main` branch for Railway deployment without Tailscale/Funnel.
 
 The app starts with:
 
@@ -57,25 +52,30 @@ python -m bot.main
 
 `bot.main` applies database migrations before starting polling or webhook mode.
 
-### Docker Compose
+### Docker Compose / Arina_bot
 
-For local Docker Compose or self-hosted webhook deployment, create a local `.env`
-from `.env.example` and set real values:
+Use the `Arina_bot` branch for this bot variant through Tailscale Funnel. Create
+a local `.env` from `.env.example` and set real values:
 
 ```env
 BOT_TOKEN="your-telegram-bot-token"
 BOT_MODE="webhook"
+DB_PATH="/app/data/tattoo_bot.db"
+DATA_DIR="./data"
 ADMIN_IDS="123456789"
 MASTER_CONTACT="@master_username"
 BOT_TIMEZONE="Europe/Moscow"
-WEBHOOK_URL="https://your-public-webhook-host.example.com"
+WEBHOOK_URL="https://your-tailnet-host.your-tailnet.ts.net"
 WEBHOOK_PATH="/webhook"
 WEBHOOK_SECRET_TOKEN="replace-with-random-webhook-secret"
+TS_AUTHKEY="your-tailscale-auth-key"
+TAILSCALE_HOSTNAME="tattoo-bot"
 ```
 
 Build and start:
 
 ```bash
+mkdir -p data
 docker compose build
 docker compose up -d
 ```
@@ -87,18 +87,22 @@ WEBHOOK_URL + WEBHOOK_PATH
 ```
 
 with Telegram and validates Telegram's webhook secret header using
-`WEBHOOK_SECRET_TOKEN`. An external HTTPS reverse proxy should expose the same
-public `WEBHOOK_URL` and forward requests to the bot service.
+`WEBHOOK_SECRET_TOKEN`. The `tailscale` service starts before the bot, proxies
+traffic to the bot service, and exposes the same public `WEBHOOK_URL` through
+Tailscale Funnel.
 
-This branch Docker Compose file contains only `bot` and `redis`. It does not
-contain Tailscale/Funnel wiring. Use the `tailscale-funnel` branch when a
-Tailscale Funnel container is required.
+The `main` branch Docker Compose file contains only `bot` and `redis`.
+The `Arina_bot` branch keeps the additional `tailscale` service,
+`tailscale_state` volume, `TS_AUTHKEY`, and `TAILSCALE_HOSTNAME`.
 
-SQLite data is stored in the `tattoo_bot_data` Docker volume at
-`/app/data/tattoo_bot.db`. Redis data is stored in the `redis_data` volume.
-Treat the SQLite volume and backups as sensitive: appointment records can include
-Telegram user IDs, usernames, comments, and Telegram `file_id` values for client
-sketch photos.
+SQLite data is stored on the server in `${DATA_DIR:-./data}` and mounted into
+the bot container at `/app/data`. With the default values, the database file is
+created at `./data/tattoo_bot.db` on the host and at `/app/data/tattoo_bot.db`
+inside the container. Redis data is stored in the `redis_data` Docker volume.
+Tailscale state is stored in the `tailscale_state` volume. Treat the SQLite
+directory and backups as sensitive: appointment records can include Telegram
+user IDs, usernames, comments, and Telegram `file_id` values for client sketch
+photos. Do not commit `data/` or `.db` files.
 
 `BOT_TIMEZONE` must be an IANA timezone name supported by Python `zoneinfo`,
 for example `Europe/Moscow`. If the value is empty or invalid, the bot safely
