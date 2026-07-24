@@ -1149,6 +1149,11 @@ Funnel:
   `WEBHOOK_HOST`, `WEBHOOK_PORT` остаются актуальными;
 - Docker Compose содержит `tailscale` service, `tailscale_state` volume,
   `TS_AUTHKEY`, `TAILSCALE_HOSTNAME`;
+- SQLite хранится в директории сервера `${DATA_DIR:-./data}` и монтируется в
+  контейнер как `/app/data`;
+- при дефолтных значениях файл БД создаётся на сервере как
+  `./data/tattoo_bot.db`, внутри контейнера путь остаётся
+  `/app/data/tattoo_bot.db`;
 - `bot` зависит от healthy `tailscale` и `redis`;
 - миграции применяются внутри `bot.main` перед стартом webhook/polling.
 

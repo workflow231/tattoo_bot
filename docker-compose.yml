@@ -53,7 +53,7 @@ services:
       WEBHOOK_HOST: ${WEBHOOK_HOST:-0.0.0.0}
       WEBHOOK_PORT: ${WEBHOOK_PORT:-8080}
     volumes:
-      - tattoo_bot_data:/app/data
+      - ${DATA_DIR:-./data}:/app/data
     expose:
       - "${WEBHOOK_PORT:-8080}"
     depends_on:
@@ -76,6 +76,5 @@ services:
     restart: unless-stopped
 
 volumes:
-  tattoo_bot_data:
   redis_data:
   tailscale_state:

@@ -63,6 +63,8 @@ Tailscale Funnel. Create a local `.env` from `.env.example` and set real values:
 ```env
 BOT_TOKEN="your-telegram-bot-token"
 BOT_MODE="webhook"
+DB_PATH="/app/data/tattoo_bot.db"
+DATA_DIR="./data"
 ADMIN_IDS="123456789"
 MASTER_CONTACT="@master_username"
 BOT_TIMEZONE="Europe/Moscow"
@@ -76,6 +78,7 @@ TAILSCALE_HOSTNAME="tattoo-bot"
 Build and start:
 
 ```bash
+mkdir -p data
 docker compose build
 docker compose up -d
 ```
@@ -95,11 +98,13 @@ The `main` branch Docker Compose file contains only `bot` and `redis`.
 The `tailscale-funnel` branch keeps the additional `tailscale` service,
 `tailscale_state` volume, `TS_AUTHKEY`, and `TAILSCALE_HOSTNAME`.
 
-SQLite data is stored in the `tattoo_bot_data` Docker volume at
-`/app/data/tattoo_bot.db`. Redis data is stored in the `redis_data` volume.
-Treat the SQLite volume and backups as sensitive: appointment records can include
-Telegram user IDs, usernames, comments, and Telegram `file_id` values for client
-sketch photos.
+SQLite data is stored on the server in `${DATA_DIR:-./data}` and mounted into
+the bot container at `/app/data`. With the default values, the database file is
+created at `./data/tattoo_bot.db` on the host and at `/app/data/tattoo_bot.db`
+inside the container. Redis data is stored in the `redis_data` Docker volume.
+Treat the SQLite directory and backups as sensitive: appointment records can
+include Telegram user IDs, usernames, comments, and Telegram `file_id` values
+for client sketch photos. Do not commit `data/` or `.db` files.
 
 `BOT_TIMEZONE` must be an IANA timezone name supported by Python `zoneinfo`,
 for example `Europe/Moscow`. If the value is empty or invalid, the bot safely
