@@ -2,13 +2,13 @@ services:
   tailscale:
     image: tailscale/tailscale:v1.98.8
     entrypoint: /bin/sh
-    hostname: ${TAILSCALE_HOSTNAME:-tattoo-bot}
+    hostname: ${TAILSCALE_HOSTNAME:-arina-bot}
     environment:
       TS_AUTHKEY: ${TS_AUTHKEY:-}
       TS_STATE_DIR: /var/lib/tailscale
       TS_USERSPACE: "true"
       TS_ACCEPT_DNS: "false"
-      TAILSCALE_HOSTNAME: ${TAILSCALE_HOSTNAME:-tattoo-bot}
+      TAILSCALE_HOSTNAME: ${TAILSCALE_HOSTNAME:-arina-bot}
       WEBHOOK_PORT: ${WEBHOOK_PORT:-8080}
     volumes:
       - tailscale_state:/var/lib/tailscale
