@@ -40,19 +40,22 @@ internal database models remain `Style` and `Sketch`.
 ```env
 BOT_TOKEN="your-telegram-bot-token"
 BOT_MODE="webhook"
+DB_PATH="/app/data/tattoo_bot.db"
+DATA_DIR="./data"
 ADMIN_IDS="123456789"
 MASTER_CONTACT="@master_username"
 SIMPLE_BOT="false"
 WEBHOOK_URL="https://your-tailnet-host.your-tailnet.ts.net"
 WEBHOOK_PATH="/webhook"
 WEBHOOK_SECRET_TOKEN="replace-with-random-webhook-secret"
-TS_AUTHKEY="replace-with-ephemeral-tailscale-auth-key"
+TS_AUTHKEY="your-tailscale-auth-key"
 TAILSCALE_HOSTNAME="tattoo-bot"
 ```
 
 2. Build and start:
 
 ```bash
+mkdir -p data
 docker compose build
 docker compose up -d
 ```
@@ -78,9 +81,12 @@ Use an ephemeral, ACL-scoped Tailscale auth key for `TS_AUTHKEY`. Rotate the key
 after first deployment or whenever it may have been exposed in local shell,
 Docker Desktop, or compose logs.
 
-SQLite data is stored in the `tattoo_bot_data` Docker volume at
-`/app/data/tattoo_bot.db`. Redis data is stored in the `redis_data` volume.
-Tailscale state is stored in the `tailscale_state` volume.
+SQLite data is stored on the server in `${DATA_DIR:-./data}` and mounted into
+the bot container at `/app/data`. With the default values, the database file is
+created at `./data/tattoo_bot.db` on the host and at `/app/data/tattoo_bot.db`
+inside the container. Redis data is stored in the `redis_data` Docker volume.
+Tailscale state is stored in the `tailscale_state` volume. Do not commit `data/`
+or `.db` files.
 
 ## Service UI Mode
 
