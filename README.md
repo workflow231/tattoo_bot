@@ -63,6 +63,9 @@ Tailscale Funnel. Create a local `.env` from `.env.example` and set real values:
 ```env
 BOT_TOKEN="your-telegram-bot-token"
 BOT_MODE="webhook"
+BOT_CONTAINER_NAME="tattoo_bot_bot"
+REDIS_CONTAINER_NAME="tattoo_bot_redis"
+TAILSCALE_CONTAINER_NAME="tattoo_bot_tailscale"
 DB_PATH="/app/data/tattoo_bot.db"
 DATA_DIR="./data"
 ADMIN_IDS="123456789"
@@ -97,6 +100,8 @@ Tailscale Funnel.
 The `main` branch Docker Compose file contains only `bot` and `redis`.
 The `tailscale-funnel` branch keeps the additional `tailscale` service,
 `tailscale_state` volume, `TS_AUTHKEY`, and `TAILSCALE_HOSTNAME`.
+Set unique `*_CONTAINER_NAME` values when several bot variants run on the same
+server and explicit Docker container names are required.
 
 SQLite data is stored on the server in `${DATA_DIR:-./data}` and mounted into
 the bot container at `/app/data`. With the default values, the database file is
