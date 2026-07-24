@@ -61,6 +61,9 @@ a local `.env` from `.env.example` and set real values:
 BOT_TOKEN="your-telegram-bot-token"
 BOT_MODE="webhook"
 COMPOSE_PROJECT_NAME="arina_bot"
+BOT_CONTAINER_NAME="arina_bot_bot"
+REDIS_CONTAINER_NAME="arina_bot_redis"
+TAILSCALE_CONTAINER_NAME="arina_bot_tailscale"
 DB_PATH="/app/data/tattoo_bot.db"
 DATA_DIR="./data"
 ADMIN_IDS="123456789"
@@ -95,9 +98,10 @@ Tailscale Funnel.
 The `main` branch Docker Compose file contains only `bot` and `redis`.
 The `Arina_bot` branch keeps the additional `tailscale` service,
 `tailscale_state` volume, `TS_AUTHKEY`, and `TAILSCALE_HOSTNAME`.
-Keep `COMPOSE_PROJECT_NAME="arina_bot"` and `TAILSCALE_HOSTNAME="arina-bot"` for
-this bot instance so Docker volumes and Tailscale machine identity do not collide
-with other deployed bot variants.
+Keep `COMPOSE_PROJECT_NAME="arina_bot"`, unique `*_CONTAINER_NAME` values, and
+`TAILSCALE_HOSTNAME="arina-bot"` for this bot instance so Docker containers,
+volumes, and Tailscale machine identity do not collide with other deployed bot
+variants.
 
 SQLite data is stored on the server in `${DATA_DIR:-./data}` and mounted into
 the bot container at `/app/data`. With the default values, the database file is
