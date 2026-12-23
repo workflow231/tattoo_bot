@@ -1,0 +1,280 @@
+name: Tattoo offline quality
+
+# Ordinary PR checks require independent repo-level contributor policy first.
+on:
+  push:
+    branches:
+      - ci/tattoo-booking-offline
+      - feature/tattoo-booking-reliability
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tattoo-offline-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  offline-quality:
+    if: github.repository == 'workflow231/tattoo_bot' && github.actor == 'Babuuum'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      PINNED_IMAGE: docker.io/library/python@sha256:69e18bd8d831d88e0ef70239dc7771ab7c28bc296ae78ac75cde71e60aa4434f
+    steps:
+      - name: Checkout the approved event commit
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+          lfs: false
+          submodules: false
+
+      - name: Isolate and verify the booking candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$GITHUB_REPOSITORY" = workflow231/tattoo_bot
+          test "$GITHUB_EVENT_NAME" = push
+          test "$GITHUB_ACTOR" = Babuuum
+          case "$GITHUB_REF" in
+            refs/heads/ci/tattoo-booking-offline|refs/heads/feature/tattoo-booking-reliability) ;;
+            *) exit 2 ;;
+          esac
+          test "$RUNNER_ARCH" = X64
+          [[ "$GITHUB_SHA" =~ ^[a-f0-9]{40}$ ]]
+          work=$(mktemp -d "$RUNNER_TEMP/tattoo-ci.XXXXXXXX")
+          mkdir -m 700 "$work/source" "$work/wheels" "$work/output" "$work/output/home" "$work/output/tmp"
+          download=
+          quality=
+          cleanup() {
+            if [[ "$download" =~ ^[a-f0-9]{64}$ ]]; then docker rm -f "$download" >/dev/null 2>&1 || :; fi
+            if [[ "$quality" =~ ^[a-f0-9]{64}$ ]]; then docker rm -f "$quality" >/dev/null 2>&1 || :; fi
+            rm -rf -- "$work"
+          }
+          trap cleanup EXIT
+
+          # Only workflow code runs on the host. Read canonical Git objects,
+          # not checkout files or a Git archive honoring export attributes.
+          (cd "$work" && python3 -I - "$GITHUB_WORKSPACE" "$GITHUB_SHA" "$work" <<'PY'
+          import hashlib
+          import os
+          from pathlib import Path
+          import re
+          import subprocess
+          import sys
+
+          checkout, expected, scratch = sys.argv[1:]
+          scratch = Path(scratch)
+          def git(*args):
+              return subprocess.check_output(
+                  ["git", "-C", checkout, *args], stderr=subprocess.DEVNULL,
+                  env={"PATH": os.environ["PATH"], "HOME": os.environ["HOME"],
+                       "GIT_NO_REPLACE_OBJECTS": "1", "GIT_OPTIONAL_LOCKS": "0"},
+              )
+
+          if git("rev-parse", "HEAD").decode().strip() != expected:
+              raise SystemExit("checkout does not match the push event")
+          tree = git("rev-parse", expected + "^{tree}").decode().strip()
+          if not re.fullmatch(r"[a-f0-9]{40}", tree):
+              raise SystemExit("invalid source tree")
+          records = git("ls-tree", "-r", "-z", "--full-tree", expected).split(b"\0")
+          manifest = []
+          seen = set()
+          total = 0
+          for record in filter(None, records):
+              meta, raw = record.split(b"\t", 1)
+              mode, kind, oid = meta.decode("ascii").split()
+              relative = raw.decode("ascii")
+              parts = relative.casefold().split("/")
+              if (kind != "blob" or mode not in {"100644", "100755"}
+                      or not re.fullmatch(r"[a-f0-9]{40}", oid)
+                      or not re.fullmatch(r"[A-Za-z0-9._/-]+", relative)
+                      or any(part in {"", ".", "..", ".git", ".gitattributes", ".gitmodules"} for part in parts)
+                      or any(part.startswith(".env") and part != ".env.example" for part in parts)
+                      or relative.casefold() in seen
+                      or relative.casefold().endswith((".sqlite", ".sqlite3", ".db", ".key", ".pem", ".log"))):
+                  raise SystemExit("unsupported or sensitive tracked source entry")
+              seen.add(relative.casefold())
+              size = int(git("cat-file", "-s", oid))
+              total += size
+              if not 0 <= size <= 4_000_000 or total > 12_000_000:
+                  raise SystemExit("snapshot exceeds approved file budget")
+              body = git("cat-file", "blob", oid)
+              if len(body) != size or hashlib.sha1(b"blob " + str(size).encode() + b"\0" + body).hexdigest() != oid:
+                  raise SystemExit("Git blob mismatch")
+              dest = scratch / "source" / relative
+              dest.parent.mkdir(parents=True, exist_ok=True)
+              with dest.open("xb") as file:
+                  file.write(body)
+              dest.chmod(int(mode[-3:], 8))
+              manifest.append(f"{mode}\t{hashlib.sha256(body).hexdigest()}\t{relative}")
+
+          if not manifest:
+              raise SystemExit("empty source snapshot")
+          (scratch / "source.manifest").write_text("\n".join(sorted(manifest)) + "\n", encoding="ascii")
+          (scratch / "tree.txt").write_text(tree + "\n", encoding="ascii")
+          lock = (scratch / "source/ci/requirements-linux-amd64-cp313.lock").read_text(encoding="ascii")
+          pattern = r"([a-z0-9]+(?:-[a-z0-9]+)*)==([0-9]+(?:\.[0-9]+)+) --hash=sha256:[a-f0-9]{64}"
+          pins = {}
+          for line in lock.splitlines():
+              match = re.fullmatch(pattern, line)
+              if not match or match[1] in pins:
+                  raise SystemExit("unapproved lock syntax or duplicate dependency")
+              pins[match[1]] = match[2]
+          if not 35 <= len(pins) <= 55 or list(pins) != sorted(pins):
+              raise SystemExit("invalid lock size or sorting")
+          requirements = {}
+          for file in ("requirements.txt", "requirements-dev.txt"):
+              for line in (scratch / "source" / file).read_text(encoding="ascii").splitlines():
+                  if not line:
+                      continue
+                  match = re.fullmatch(r"([A-Za-z0-9_-]+)==([0-9]+(?:\.[0-9]+)+)", line)
+                  if not match:
+                      raise SystemExit("unsupported product requirements syntax")
+                  name = re.sub(r"[-_.]+", "-", match[1]).lower()
+                  if name != "pre-commit":  # not executed by this CI job
+                      requirements[name] = match[2]
+          if any(pins.get(name) != version for name, version in requirements.items()):
+              raise SystemExit("locked wheels differ from declared product/tool pins")
+          if any(
+              pins.get(name) != version
+              for name, version in {"ruff": "0.15.20", "black": "26.5.1", "pytest": "9.1.1", "anyio": "4.15.1"}.items()
+          ):
+              raise SystemExit("unexpected CI tool pins")
+          (scratch / "lock.txt").write_text(lock, encoding="ascii")
+          PY
+          )
+
+          if ! docker pull --platform=linux/amd64 "$PINNED_IMAGE" >"$work/image.log" 2>&1; then
+            echo "Pinned Python image acquisition failed"; exit 3
+          fi
+          docker image inspect "$PINNED_IMAGE" > "$work/image.json"
+          python3 -I - "$work/image.json" "$PINNED_IMAGE" <<'PY'
+          import json, sys
+          path, expected = sys.argv[1:]
+          [img] = json.load(open(path, encoding="utf-8"))
+          digests = {item.rsplit("@", 1)[-1] for item in img.get("RepoDigests", [])}
+          props = img["Config"]
+          if not (img["Architecture"] == "amd64" and img["Os"] == "linux"
+                  and expected.rsplit("@", 1)[1] in digests and not props.get("Volumes")
+                  and "PYTHON_VERSION=3.13.14" in props.get("Env", [])):
+              raise SystemExit("unexpected official Python image metadata")
+          PY
+
+          uid=$(id -u)
+          gid=$(id -g)
+          test "$uid" -gt 0 && test "$gid" -gt 0
+          common=(--pull=never --platform=linux/amd64 --user "$uid:$gid"
+                  --read-only --cap-drop=ALL --security-opt=no-new-privileges
+                  --pids-limit=128 --memory=1g
+                  --tmpfs=/tmp:rw,noexec,nosuid,nodev,size=128m --entrypoint=/usr/bin/env)
+          download=$(docker create "${common[@]}" --network=bridge \
+            --mount "type=bind,src=$work/lock.txt,dst=/lock.txt,readonly" \
+            --mount "type=bind,src=$work/wheels,dst=/wheels" \
+            "$PINNED_IMAGE" -i HOME=/tmp TMPDIR=/tmp PATH=/usr/local/bin:/usr/bin:/bin \
+            /usr/local/bin/python -I -B -m pip --isolated --disable-pip-version-check \
+            download --no-deps --require-hashes --only-binary=:all: --no-cache-dir \
+            --retries 1 --timeout 15 --index-url https://pypi.org/simple \
+            --dest /wheels -r /lock.txt)
+          quality=$(docker create "${common[@]}" --network=none --workdir=/work \
+            --mount "type=bind,src=$work/source,dst=/source,readonly" \
+            --mount "type=bind,src=$work/wheels,dst=/wheels,readonly" \
+            --mount "type=bind,src=$work/output,dst=/work" \
+            "$PINNED_IMAGE" -i HOME=/work/home TMPDIR=/work/tmp PATH=/usr/local/bin:/usr/bin:/bin \
+            /bin/sh /source/ci/run-offline.sh)
+          [[ "$download" =~ ^[a-f0-9]{64}$ && "$quality" =~ ^[a-f0-9]{64}$ ]]
+          docker inspect "$download" "$quality" > "$work/containers.json"
+          python3 -I - "$work" "$uid:$gid" <<'PY'
+          import json, sys
+          from pathlib import Path
+          work = Path(sys.argv[1])
+          uid = sys.argv[2]
+          online, offline = json.loads((work / "containers.json").read_text())
+          images = json.loads((work / "image.json").read_text())
+          expected_mounts = [
+              {"/lock.txt": (str(work / "lock.txt"), False), "/wheels": (str(work / "wheels"), True)},
+              {"/source": (str(work / "source"), False), "/wheels": (str(work / "wheels"), False),
+               "/work": (str(work / "output"), True)},
+          ]
+          for container, mode, mounts in zip((online, offline), ("bridge", "none"), expected_mounts, strict=True):
+              host, config = container["HostConfig"], container["Config"]
+              actual = {m["Destination"]: (m["Source"], m["RW"]) for m in container["Mounts"] if m["Type"] == "bind"}
+              if not (
+                  host["NetworkMode"] == mode and config["User"] == uid
+                  and host["ReadonlyRootfs"] and not host["Privileged"] and host["CapDrop"] == ["ALL"]
+                  and not host.get("CapAdd") and not host.get("Devices") and not host.get("PortBindings")
+                  and host.get("PidMode") != "host"
+                  and any(x.startswith("no-new-privileges") for x in host.get("SecurityOpt", []))
+                  and actual == mounts and len(actual) == len(container["Mounts"])
+                  and not config.get("Volumes") and container["Image"] == images[0]["Id"]
+                  and container["Path"] == "/usr/bin/env" and container["Args"][0] == "-i"
+              ):
+                  raise SystemExit("container boundary inspection failed")
+          PY
+
+          # Never publish candidate-controlled output as GitHub runner commands.
+          if ! docker start -a "$download" >"$work/download.raw" 2>&1 ||
+             test "$(docker inspect --format='{{.State.ExitCode}}' "$download")" != 0; then
+            echo "Official hashed wheel acquisition failed"; exit 4
+          fi
+          if ! docker start -a "$quality" >"$work/quality.raw" 2>&1 ||
+             test "$(docker inspect --format='{{.State.ExitCode}}' "$quality")" != 0; then
+            echo "Offline source, lint, test, or SQLite recovery gate failed"; exit 5
+          fi
+
+          python3 -I - "$work" "$GITHUB_SHA" "$PINNED_IMAGE" >> "$GITHUB_STEP_SUMMARY" <<'PY'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import re
+          import stat
+          import sys
+
+          work = Path(sys.argv[1])
+          result = work / "output" / "result.json"
+          descriptor = os.open(result, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+          with os.fdopen(descriptor, encoding="utf-8") as stream:
+              info = os.fstat(stream.fileno())
+              if not stat.S_ISREG(info.st_mode) or info.st_size > 512:
+                  raise SystemExit("invalid test evidence file")
+              actual = json.loads(stream.read(513))
+          expected = {
+              "backend": "asyncio",
+              "count": 184,
+              "inventory_sha256": "a77bd09c5589e3b50a0e2efcb4d5cc7550c2223da06c88f70fa46c20476aa068",
+              "pytest": "9.1.1", "ruff": "0.15.20", "black": "26.5.1", "python": "3.13.14",
+              "migration": "exit79-restored",
+          }
+          if actual != expected:
+              raise SystemExit("incomplete or unexpected test evidence")
+          snapshot = []
+          for root, dirs, files in os.walk(work / "source", followlinks=False):
+              for folder in dirs:
+                  if (Path(root) / folder).is_symlink():
+                      raise SystemExit("snapshot directory changed")
+              for filename in files:
+                  file = Path(root) / filename
+                  meta = file.lstat()
+                  if not stat.S_ISREG(meta.st_mode):
+                      raise SystemExit("snapshot mode changed")
+                  mode = "100" + format(stat.S_IMODE(meta.st_mode), "03o")
+                  digest = hashlib.sha256(file.read_bytes()).hexdigest()
+                  snapshot.append(f"{mode}\t{digest}\t{file.relative_to(work / 'source').as_posix()}")
+          expected_source = (work / "source.manifest").read_text(encoding="ascii")
+          if "\n".join(sorted(snapshot)) + "\n" != expected_source:
+              raise SystemExit("read-only source manifest changed")
+          tree = (work / "tree.txt").read_text(encoding="ascii").strip()
+          if not re.fullmatch(r"[a-f0-9]{40}", tree):
+              raise SystemExit("invalid verified tree")
+          print("### Tattoo offline quality: PASS")
+          print(f"- Tested commit: {sys.argv[2]}; Git tree: {tree}")
+          print(f"- Image: {sys.argv[3]}")
+          lock_digest = hashlib.sha256((work / "lock.txt").read_bytes()).hexdigest()
+          print(f"- Lock SHA-256: {lock_digest}")
+          print("- Ruff 0.15.20 and Black 26.5.1; 184 exact pytest IDs; asyncio; no skips")
+          print("- Synthetic SQLite: actual exit79 after DDL, clean upgrade and cold restore")
+          print("- No deployment or Telegram/Redis connection")
+          PY
