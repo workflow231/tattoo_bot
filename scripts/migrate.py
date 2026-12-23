@@ -1,4 +1,5 @@
 import os
+import re
 import sqlite3
 import subprocess
 import sys
@@ -15,6 +16,25 @@ WORKING_HOURS_REVISION = "9a7d2c4e6b10"
 BUSY_SLOT_REVISION = "0f6c2d8b9a31"
 PROCESSED_UPDATES_REVISION = "4e2b8d7f1c90"
 APPOINTMENT_REQUEST_TYPE_REVISION = "6d3e5b8a2c41"
+BOOKING_OPERATIONS_REVISION = "ab40e2aa712c"
+BOOKING_NOTICES_REVISION = "f1b6d3097e4c"
+
+# Accept only known DDL shape. Case-fold only SQL identifiers and keywords,
+# never status values. SQLite's default collation treats those values literally.
+_BUSY_SLOT_INDEX_SQL = re.compile(
+    r"""
+    (?i:
+        create \s+ unique \s+ index \s+
+        (?:ux_appointments_busy_slot|"ux_appointments_busy_slot") \s+
+        on \s+ (?:appointments|"appointments") \s*
+        \( \s* (?:appointment_date|"appointment_date") \s*,\s*
+        (?:appointment_time|"appointment_time") \s* \) \s*
+        where \s+ (?:status|"status") \s+ in
+    )
+    \s* \( \s* 'pending' \s*,\s* 'confirmed' \s* \) \s* ;? \s*
+    """,
+    re.ASCII | re.VERBOSE,
+)
 
 
 def main() -> None:
@@ -71,11 +91,15 @@ def baseline_legacy_sqlite_connection(connection: _SqlConnection) -> None:
     if "alembic_version" in tables or not tables:
         return
 
-    revision = _detect_existing_revision_from_sets(
-        tables=tables,
-        indexes=_get_sqlalchemy_indexes(connection),
-        appointment_columns=_get_sqlalchemy_columns(connection, "appointments"),
-    )
+    indexes = _get_sqlalchemy_indexes(connection)
+    columns = _get_sqlalchemy_columns(connection, "appointments")
+    index_sql = connection.execute(
+        text(
+            "SELECT sql FROM sqlite_master WHERE type='index' AND name='ux_appointments_busy_slot'"
+        )
+    ).scalar_one_or_none()
+    _require_known_versionless_shape(tables, indexes, columns, index_sql)
+    revision = _detect_existing_revision_from_sets(tables, indexes, columns)
 
     if not revision:
         return
@@ -119,11 +143,35 @@ def _detect_existing_revision(
     connection: sqlite3.Connection,
     tables: set[str],
 ) -> str | None:
-    return _detect_existing_revision_from_sets(
-        tables=tables,
-        indexes=_get_indexes(connection),
-        appointment_columns=_get_columns(connection, "appointments"),
+    indexes = _get_indexes(connection)
+    columns = _get_columns(connection, "appointments")
+    index = connection.execute(
+        "SELECT sql FROM sqlite_master WHERE type='index' AND name='ux_appointments_busy_slot'"
+    ).fetchone()
+    _require_known_versionless_shape(
+        tables, indexes, columns, index[0] if index else None
     )
+    return _detect_existing_revision_from_sets(tables, indexes, columns)
+
+
+def _require_known_versionless_shape(tables, indexes, columns, busy_index_sql):
+    request = {"request_type", "client_sketch_photo_file_id"}
+    if tables & {"booking_operations", "booking_notices"}:
+        raise RuntimeError(
+            "Unknown schema: booking receipts exist without Alembic revision"
+        )
+    if columns & request and (
+        not request.issubset(columns) or "processed_updates" not in tables
+    ):
+        raise RuntimeError("Unknown schema: incomplete appointment request migration")
+    if (
+        "ux_appointments_busy_slot" in indexes
+        or "processed_updates" in tables
+        or columns & request
+    ) and _BUSY_SLOT_INDEX_SQL.fullmatch((busy_index_sql or "").lstrip()) is None:
+        raise RuntimeError(
+            "Unknown schema: expected unique partial busy-slot index missing or changed"
+        )
 
 
 def _detect_existing_revision_from_sets(

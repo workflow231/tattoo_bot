@@ -1,28 +1,36 @@
-from datetime import date, time
+from datetime import date
 
 from aiogram import F, Router
 from aiogram.fsm.context import FSMContext
-from aiogram.types import Message
+from aiogram.types import (
+    CallbackQuery,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    Message,
+)
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from bot.appointment_actions import STALE_CARD, read_card_action
+from bot.handlers.sketch_catalog_handler import start_sketch_catalog
 from bot.keyboards import (
+    APPOINTMENT_LIST_PAGE_SIZE,
+    APPOINTMENT_NEXT_MONTH_BUTTON,
+    APPOINTMENT_PREVIOUS_MONTH_BUTTON,
     BACK_BUTTON,
-    CANCEL_BUTTON,
     CANCEL_APPOINTMENT_BUTTON,
+    CANCEL_BUTTON,
     CATALOG_BUTTON,
     CHANGE_COMMENT_BUTTON,
     CHANGE_DATE_BUTTON,
     CHANGE_TIME_BUTTON,
+    CHAT_WITH_MASTER_BUTTON,
     CHOOSE_SKETCH_BUTTON,
     CONFIRM_CREATE_REQUEST_BUTTON,
     CREATE_REQUEST_BUTTON,
-    CHAT_WITH_MASTER_BUTTON,
-    APPOINTMENT_NEXT_MONTH_BUTTON,
-    APPOINTMENT_PREVIOUS_MONTH_BUTTON,
-    APPOINTMENT_LIST_PAGE_SIZE,
     MAIN_MENU_BUTTON,
-    MY_SKETCH_BUTTON,
     MY_APPOINTMENTS_BUTTON,
+    MY_SKETCH_BUTTON,
     NEXT_PAGE_BUTTON,
     NO_SKETCH_REQUEST_BUTTON,
     PREVIOUS_PAGE_BUTTON,
@@ -34,30 +42,183 @@ from bot.keyboards import (
     build_appointment_date_keyboard,
     build_appointment_time_keyboard,
     build_booking_menu_keyboard,
+    build_bound_appointment_actions,
     build_custom_sketch_menu_keyboard,
     build_my_appointment_card_keyboard,
     build_my_appointments_keyboard,
     client_menu_kb,
+    get_main_menu,
     sketch_card_kb,
 )
-from bot.handlers.sketch_catalog_handler import start_sketch_catalog
 from bot.menu_utils import get_main_menu_for_message
+from bot.middlewares.critical_booking import VERIFY_STATUS
 from bot.states import (
     AppointmentState,
     BookingState,
     MyAppointmentsState,
     SketchCatalogState,
 )
+from db.repositories.booking_notices import (
+    mark_reviewed,
+    recent_visible_notices,
+    unresolved_notice_page,
+)
+from db.repositories.booking_operations import (
+    SESSION_KEY,
+    OperationLost,
+    abandon_own_expired_intents,
+    fresh_owned_outcome,
+    outcome_text,
+    recent_actor_outcomes,
+)
+from db.writer_fence import WriterFence
 from services.appointment_service import (
     TIME_FORMAT,
     AppointmentDraft,
     AppointmentService,
 )
+from services.booking_draft import (
+    DRAFT_PREFIX,
+    draft_fingerprint,
+    new_booking_draft_id,
+    normalize_draft,
+)
 from services.client_text_service import ClientTextService
 from services.master_contact_service import MasterContactService
+from services.notice_delivery import NOTICE_STATUS
+from utils.config import get_admin_ids_from_env
 from utils.timezone import today_in_bot_timezone
 
 router = Router()
+safety_router = Router()
+
+
+@safety_router.message(F.text == CONFIRM_CREATE_REQUEST_BUTTON)
+async def old_booking_confirmation(message: Message):
+    await message.answer("Откройте актуальный черновик и нажмите кнопку под ним.")
+
+
+@safety_router.message(F.text == "/reconcile_bookings")
+async def reconcile_bookings(
+    message: Message, session: AsyncSession, writer_fence: WriterFence
+):
+    actor = message.from_user.id
+    bot_id = message.bot.id
+    master = actor in get_admin_ids_from_env()
+    try:
+        try:
+            await abandon_own_expired_intents(session, writer_fence, bot_id, actor)
+        except RuntimeError:
+            await session.rollback()
+        results = await recent_actor_outcomes(
+            session,
+            bot_id=bot_id,
+            actor_id=actor,
+            master=master,
+        )
+        notices = await recent_visible_notices(
+            session,
+            bot_id=bot_id,
+            actor_id=actor,
+            master=master,
+        )
+        unresolved, _ = await unresolved_notice_page(
+            session,
+            bot_id=bot_id,
+            actor_id=actor,
+            master=actor in get_admin_ids_from_env(),
+        )
+    except SQLAlchemyError:
+        await session.rollback()
+        await message.answer(VERIFY_STATUS)
+        return
+    await session.rollback()
+    text = "\n".join(outcome_text(result) for result in results)
+    lines = [text or "Нет подтверждённых сведений о запросе. Проверьте «Мои заявки»."]
+    lines.extend(_notice_line(notice) for notice in notices)
+    if unresolved:
+        lines.append("Уведомления для ручной сверки: /booking_notices.")
+    await message.answer("\n".join(lines))
+
+
+def _notice_number(value: str) -> int | None:
+    if not value.isascii() or not value.isdigit() or len(value) > 19:
+        return None
+    number = int(value)
+    return number if 0 < number <= 2**63 - 1 else None
+
+
+def _notice_line(notice) -> str:
+    kinds = {"confirmed": "решение", "rejected": "решение", "reminder": "напоминание"}
+    return (
+        f"Уведомление #{notice.id}, заявка #{notice.appointment_id} ({kinds[notice.kind]}): "
+        + NOTICE_STATUS.get(notice.state, NOTICE_STATUS["unknown"])
+        + (" Отмечено сверенным вручную." if notice.reviewed else "")
+    )
+
+
+@safety_router.message(F.text.regexp(r"^/booking_notices(?: |$)"))
+async def list_booking_notices(message: Message, session: AsyncSession):
+    parts = message.text.split()
+    before = _notice_number(parts[1]) if len(parts) == 2 else None
+    if len(parts) > 2 or (len(parts) == 2 and before is None):
+        await message.answer("Нет доступных уведомлений для сверки.")
+        return
+    actor = message.from_user.id
+    try:
+        page, cursor = await unresolved_notice_page(
+            session,
+            bot_id=message.bot.id,
+            actor_id=actor,
+            master=actor in get_admin_ids_from_env(),
+            before=before,
+        )
+    except SQLAlchemyError:
+        await session.rollback()
+        await message.answer("Сейчас не удалось проверить уведомления.")
+        return
+    await session.rollback()
+    if not page:
+        await message.answer("Нет доступных уведомлений для сверки.")
+        return
+    lines = [_notice_line(notice) for notice in page]
+    lines.append(
+        "После ручной сверки: /review_booking_notice НОМЕР. Команда ничего не отправляет."
+    )
+    if cursor:
+        lines.append(f"Следующая страница: /booking_notices {cursor}")
+    await message.answer("\n".join(lines))
+
+
+@safety_router.message(F.text.regexp(r"^/review_booking_notice(?: |$)"))
+async def review_booking_notice(
+    message: Message,
+    session: AsyncSession,
+    writer_fence: WriterFence,
+):
+    parts = message.text.split()
+    notice_id = _notice_number(parts[1]) if len(parts) == 2 else None
+    if notice_id is None:
+        await message.answer("Нет доступного уведомления для сверки.")
+        return
+    actor = message.from_user.id
+    try:
+        writer_fence.require_exclusive()
+        reviewed = await mark_reviewed(
+            session,
+            bot_id=message.bot.id,
+            actor_id=actor,
+            master=actor in get_admin_ids_from_env(),
+            notice_id=notice_id,
+        )
+    except (SQLAlchemyError, RuntimeError):
+        await session.rollback()
+        reviewed = False
+    await message.answer(
+        "Сверка отмечена. Уведомление не отправлялось повторно."
+        if reviewed
+        else "Нет доступного уведомления для сверки."
+    )
 
 
 @router.message(F.text == CATALOG_BUTTON)
@@ -245,12 +406,27 @@ async def choose_my_appointment(
         await state.clear()
         return
 
+    await session.rollback()
     await state.update_data(selected_appointment_id=appointment_id)
     await state.set_state(MyAppointmentsState.viewing_appointment)
     await message.answer(
         card_text,
-        reply_markup=build_my_appointment_card_keyboard(can_cancel=can_cancel),
+        reply_markup=build_my_appointment_card_keyboard(),
     )
+    if (
+        can_cancel
+        and message.chat.type == "private"
+        and message.chat.id == message.from_user.id
+    ):
+        await message.answer(
+            f"Заявка #{appointment_id}: действие",
+            reply_markup=build_bound_appointment_actions(
+                bot_id=message.bot.id,
+                actor_id=message.from_user.id,
+                appointment_id=appointment_id,
+                master=False,
+            ),
+        )
 
 
 @router.message(MyAppointmentsState.viewing_appointment)
@@ -275,29 +451,17 @@ async def view_my_appointment_action(
     if message.text == CHAT_WITH_MASTER_BUTTON:
         await message.answer(
             MasterContactService().get_contact_text(),
-            reply_markup=await _build_current_my_appointment_keyboard(
-                session=session,
-                message=message,
-                state=state,
-            ),
+            reply_markup=build_my_appointment_card_keyboard(),
         )
         return
 
     if message.text == CANCEL_APPOINTMENT_BUTTON:
-        await _cancel_my_appointment(
-            session=session,
-            message=message,
-            state=state,
-        )
+        await message.answer(STALE_CARD)
         return
 
     await message.answer(
         ClientTextService().text("choose_action"),
-        reply_markup=await _build_current_my_appointment_keyboard(
-            session=session,
-            message=message,
-            state=state,
-        ),
+        reply_markup=build_my_appointment_card_keyboard(),
     )
 
 
@@ -535,40 +699,49 @@ async def confirm_appointment_creation(
         )
         return
 
-    if message.text != CONFIRM_CREATE_REQUEST_BUTTON:
-        await message.answer(
-            ClientTextService().text("choose_action"),
-            reply_markup=build_appointment_confirm_keyboard(),
-        )
-        return
-
-    service = AppointmentService(session=session)
-    draft = _build_draft_from_state(await state.get_data())
-
-    if not draft or not message.from_user:
-        await message.answer(
-            ClientTextService().text("appointment_create_missing_data")
-        )
-        return
-
-    appointment = await service.create_pending_appointment(
-        telegram_id=message.from_user.id,
-        draft=draft,
-        username=getattr(message.from_user, "username", None),
-    )
-
-    if not appointment:
-        await message.answer(
-            ClientTextService().text("appointment_create_failed"),
-            reply_markup=get_main_menu_for_message(session=session, message=message),
-        )
-        return
-
-    await state.clear()
     await message.answer(
-        ClientTextService().appointment_created(),
-        reply_markup=get_main_menu_for_message(session=session, message=message),
+        ClientTextService().text("choose_action"),
+        reply_markup=build_appointment_confirm_keyboard(),
     )
+
+
+@router.callback_query(F.data.startswith(DRAFT_PREFIX))
+async def confirm_bound_booking(
+    callback: CallbackQuery,
+    state: FSMContext,
+    session: AsyncSession,
+    confirmed_booking_draft: AppointmentDraft | None = None,
+):
+    command = session.info.get(SESSION_KEY)
+    if command is None or confirmed_booking_draft is None:
+        await callback.answer(
+            "Эта кнопка устарела. Откройте текущий черновик.", show_alert=True
+        )
+        return
+    try:
+        appointment = await AppointmentService(session).create_pending_appointment(
+            telegram_id=callback.from_user.id,
+            draft=confirmed_booking_draft,
+            username=callback.from_user.username,
+        )
+    except (SQLAlchemyError, OperationLost):
+        await session.rollback()
+        result = await fresh_owned_outcome(session, command)
+        await callback.answer(outcome_text(result), show_alert=True)
+        return
+    if not appointment:
+        await callback.answer(
+            ClientTextService().text("appointment_create_failed"), show_alert=True
+        )
+        return
+    await state.clear()
+    await callback.message.answer(
+        ClientTextService().appointment_created(),
+        reply_markup=get_main_menu(
+            is_admin=callback.from_user.id in get_admin_ids_from_env()
+        ),
+    )
+    await callback.answer()
 
 
 async def _show_appointment_summary(
@@ -604,11 +777,29 @@ async def _show_appointment_summary(
         )
         return
 
+    summary = service.build_summary_text(sketch=sketch, draft=draft)
+    if session.in_transaction():
+        await session.rollback()
     await state.set_state(AppointmentState.confirming)
     await message.answer(
-        service.build_summary_text(sketch=sketch, draft=draft),
+        summary,
         reply_markup=build_appointment_confirm_keyboard(),
     )
+    if message.from_user:
+        tag = draft_fingerprint(message.bot.id, message.from_user.id, draft)
+        await message.answer(
+            "Подтвердите показанный черновик.",
+            reply_markup=InlineKeyboardMarkup(
+                inline_keyboard=[
+                    [
+                        InlineKeyboardButton(
+                            text=CONFIRM_CREATE_REQUEST_BUTTON,
+                            callback_data=DRAFT_PREFIX + tag,
+                        )
+                    ]
+                ]
+            ),
+        )
 
 
 async def _send_my_appointments_list(
@@ -661,78 +852,27 @@ async def _send_my_appointments_list(
     )
 
 
-async def _cancel_my_appointment(
-    session: AsyncSession,
-    message: Message,
-    state: FSMContext,
+@router.callback_query(F.data.startswith("ta1:"))
+async def cancel_bound_appointment(
+    callback: CallbackQuery, session: AsyncSession
 ) -> None:
-    if not message.from_user:
-        await message.answer(
-            ClientTextService().text("user_unknown"), reply_markup=client_menu_kb
+    binding = read_card_action(callback)
+    if binding is None or binding[0] != "x":
+        await callback.answer(STALE_CARD, show_alert=True)
+        return
+    if SESSION_KEY not in session.info:
+        await callback.answer(
+            "Исход не подтверждён. Проверьте заявку.", show_alert=True
         )
         return
-
-    data = await state.get_data()
-    appointment_id = data.get("selected_appointment_id")
-
-    if not appointment_id:
-        await state.clear()
-        await message.answer(
-            ClientTextService().text("appointment_not_selected"),
-            reply_markup=client_menu_kb,
-        )
+    text = await AppointmentService(session=session).cancel_current_user_appointment(
+        telegram_id=callback.from_user.id, appointment_id=binding[1]
+    )
+    if text is None:
+        await callback.answer(STALE_CARD, show_alert=True)
         return
-
-    service = AppointmentService(session=session)
-    result_text = await service.cancel_current_user_appointment(
-        telegram_id=message.from_user.id,
-        appointment_id=int(appointment_id),
-    )
-
-    if not result_text:
-        await state.clear()
-        await message.answer(
-            ClientTextService().text("appointment_not_found"),
-            reply_markup=client_menu_kb,
-        )
-        return
-
-    card_text = await service.get_current_user_appointment_card(
-        telegram_id=message.from_user.id,
-        appointment_id=int(appointment_id),
-    )
-
-    if not card_text:
-        await state.clear()
-        await message.answer(result_text, reply_markup=client_menu_kb)
-        return
-
-    await message.answer(
-        f"{result_text}\n\n{card_text}",
-        reply_markup=build_my_appointment_card_keyboard(can_cancel=False),
-    )
-
-
-async def _build_current_my_appointment_keyboard(
-    session: AsyncSession,
-    message: Message,
-    state: FSMContext,
-):
-    if not message.from_user:
-        return build_my_appointment_card_keyboard()
-
-    data = await state.get_data()
-    appointment_id = data.get("selected_appointment_id")
-
-    if not appointment_id:
-        return build_my_appointment_card_keyboard()
-
-    service = AppointmentService(session=session)
-    can_cancel = await service.can_cancel_current_user_appointment(
-        telegram_id=message.from_user.id,
-        appointment_id=int(appointment_id),
-    )
-    return build_my_appointment_card_keyboard(can_cancel=can_cancel)
+    await callback.message.answer(text)
+    await callback.answer()
 
 
 async def _send_appointment_calendar(
@@ -776,6 +916,10 @@ async def _start_appointment_date_selection(
         appointment_request_type=request_type,
         client_sketch_photo_file_id=client_sketch_photo_file_id,
         appointment_back_target=back_target or request_type,
+        booking_draft_id=new_booking_draft_id(),
+        appointment_date=None,
+        appointment_time=None,
+        appointment_comment=None,
     )
     await state.set_state(AppointmentState.choosing_date)
     await _send_appointment_calendar(
@@ -856,25 +1000,7 @@ async def _get_available_times_from_state(
 
 
 def _build_draft_from_state(data: dict) -> AppointmentDraft | None:
-    sketch_id = data.get("sketch_id")
-    appointment_date = _parse_state_date(data.get("appointment_date"))
-    appointment_time = _parse_state_time(data.get("appointment_time"))
-    request_type = data.get("appointment_request_type", "catalog_sketch")
-
-    if not appointment_date or not appointment_time:
-        return None
-
-    if request_type == "catalog_sketch" and not sketch_id:
-        return None
-
-    return AppointmentDraft(
-        sketch_id=int(sketch_id) if sketch_id else None,
-        appointment_date=appointment_date,
-        appointment_time=appointment_time,
-        comment=data.get("appointment_comment"),
-        request_type=request_type,
-        client_sketch_photo_file_id=data.get("client_sketch_photo_file_id"),
-    )
+    return normalize_draft(data)
 
 
 def _parse_state_date(value: str | None) -> date | None:
@@ -883,16 +1009,6 @@ def _parse_state_date(value: str | None) -> date | None:
 
     try:
         return date.fromisoformat(value)
-    except ValueError:
-        return None
-
-
-def _parse_state_time(value: str | None) -> time | None:
-    if not value:
-        return None
-
-    try:
-        return time.fromisoformat(value)
     except ValueError:
         return None
 

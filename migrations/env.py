@@ -1,15 +1,13 @@
 import os
-from pathlib import Path
 from logging.config import fileConfig
-
-from dotenv import load_dotenv
-from sqlalchemy import engine_from_config
-from sqlalchemy import pool
-from sqlalchemy import text
+from pathlib import Path
 
 from alembic import context
-from db.session import Base
+from dotenv import load_dotenv
+from sqlalchemy import engine_from_config, pool, text
+
 import db.models  # noqa: F401
+from db.session import Base
 from scripts.migrate import baseline_legacy_sqlite_connection, ensure_sqlite_parent_dir
 
 # this is the Alembic Config object, which provides
@@ -103,9 +101,15 @@ def run_migrations_online() -> None:
         connection.execute(text("PRAGMA foreign_keys=ON"))
         baseline_legacy_sqlite_connection(connection)
         connection.commit()
-        context.configure(connection=connection, target_metadata=target_metadata)
-
-        with context.begin_transaction():
+        # sqlite3 legacy mode otherwise autocommits DDL outside an actual BEGIN.
+        # Keep schema, index and Alembic revision changes atomic on restart.
+        with connection.begin():
+            connection.exec_driver_sql("BEGIN IMMEDIATE")
+            context.configure(
+                connection=connection,
+                target_metadata=target_metadata,
+                transactional_ddl=True,
+            )
             context.run_migrations()
 
 

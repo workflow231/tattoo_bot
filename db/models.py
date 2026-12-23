@@ -5,13 +5,17 @@ from datetime import date, datetime, time
 from sqlalchemy import (
     BigInteger,
     Boolean,
+    CheckConstraint,
     Date,
     DateTime,
     ForeignKey,
+    ForeignKeyConstraint,
+    Index,
     Integer,
     String,
     Text,
     Time,
+    UniqueConstraint,
     func,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -53,6 +57,68 @@ class ProcessedUpdate(Base):
         DateTime,
         server_default=func.now(),
         nullable=False,
+    )
+
+
+class BookingOperation(Base):
+    __tablename__ = "booking_operations"
+    __table_args__ = (Index("ix_booking_operations_actor", "bot_id", "actor_id"),)
+
+    bot_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    update_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    actor_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    action: Mapped[str] = mapped_column(String(12), nullable=False)
+    fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+    generation: Mapped[str] = mapped_column(String(32), nullable=False)
+    state: Mapped[str] = mapped_column(String(24), nullable=False)
+    appointment_id: Mapped[int | None] = mapped_column(ForeignKey("appointments.id"))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, server_default=func.now(), nullable=False
+    )
+
+
+class BookingNotice(Base):
+    __tablename__ = "booking_notices"
+    __table_args__ = (
+        UniqueConstraint(
+            "bot_id", "appointment_id", "kind", name="uq_booking_notice_semantic"
+        ),
+        ForeignKeyConstraint(
+            ("bot_id", "operation_update_id"),
+            ("booking_operations.bot_id", "booking_operations.update_id"),
+        ),
+        CheckConstraint(
+            "kind IN ('confirmed','rejected','reminder')", name="ck_booking_notice_kind"
+        ),
+        CheckConstraint(
+            "state IN ('needs_notice','sending','api_accepted','failed','unknown','not_sent')",
+            name="ck_booking_notice_state",
+        ),
+        Index("ix_booking_notice_state", "bot_id", "state", "id"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    bot_id: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    appointment_id: Mapped[int] = mapped_column(
+        ForeignKey("appointments.id"), nullable=False
+    )
+    kind: Mapped[str] = mapped_column(String(12), nullable=False)
+    operation_update_id: Mapped[int | None] = mapped_column(BigInteger)
+    master_id: Mapped[int | None] = mapped_column(BigInteger)
+    recipient_id: Mapped[int | None] = mapped_column(BigInteger)
+    content: Mapped[str | None] = mapped_column(String(4096))
+    state: Mapped[str] = mapped_column(String(12), nullable=False)
+    reason: Mapped[str | None] = mapped_column(String(24))
+    generation: Mapped[str | None] = mapped_column(String(32))
+    claim_id: Mapped[str | None] = mapped_column(String(32))
+    message_id: Mapped[int | None] = mapped_column(BigInteger)
+    reviewed_by: Mapped[int | None] = mapped_column(BigInteger)
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, server_default=func.now(), nullable=False
     )
 
 

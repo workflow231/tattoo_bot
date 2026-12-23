@@ -1,3 +1,5 @@
+from types import SimpleNamespace
+
 import pytest
 
 from bot.handlers import appointments
@@ -227,6 +229,7 @@ async def test_confirm_appointment_creation_creates_all_request_types(
     monkeypatch.setattr(appointments, "AppointmentService", FakeAppointmentService)
     state = FakeState()
     state.data = {
+        "booking_draft_id": "a" * 32,
         "sketch_id": sketch_id,
         "appointment_date": "2026-07-13",
         "appointment_time": "12:00",
@@ -236,10 +239,16 @@ async def test_confirm_appointment_creation_creates_all_request_types(
     }
     message = FakeMessage(CONFIRM_CREATE_REQUEST_BUTTON)
 
-    await appointments.confirm_appointment_creation(
-        message=message,
+    async def ack(*args, **kwargs):
+        return None
+
+    await appointments.confirm_bound_booking(
+        callback=SimpleNamespace(
+            message=message, from_user=message.from_user, answer=ack
+        ),
         state=state,
-        session="session",
+        session=SimpleNamespace(info={appointments.SESSION_KEY: object()}),
+        confirmed_booking_draft=appointments.normalize_draft(state.data),
     )
 
     assert state.clear_called is True

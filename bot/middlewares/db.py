@@ -4,6 +4,7 @@ from typing import Any
 from aiogram import BaseMiddleware
 from aiogram.types import TelegramObject
 
+from db.repositories.booking_operations import SESSION_KEY
 from db.session import SessionLocal
 
 
@@ -16,4 +17,6 @@ class DbSessionMiddleware(BaseMiddleware):
     ) -> Any:
         async with SessionLocal() as session:
             data["session"] = session
+            if command := data.get("booking_command"):
+                session.info[SESSION_KEY] = command
             return await handler(event, data)

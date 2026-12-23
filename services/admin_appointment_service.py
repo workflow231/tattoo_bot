@@ -2,16 +2,25 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from db.models import Appointment
 from db.repositories.appointment_repo import (
-    change_appointment_status,
-    exists_confirmed_appointment_for_slot,
     find_appointment_by_id,
     find_appointment_by_status,
+    is_busy_slot_conflict,
     list_appointments,
+    transition_pending_appointment,
+)
+from db.repositories.booking_notices import record_decision_notice
+from db.repositories.booking_operations import (
+    SESSION_KEY,
+    OperationLost,
+    acquire_operation,
+    commit_outcome,
+    fresh_owned_outcome,
+    outcome_text,
 )
 from services.appointment_service import DATE_FORMAT, TIME_FORMAT, AppointmentService
 from services.client_text_service import ClientTextService
@@ -38,6 +47,7 @@ class AdminAppointmentActionResult:
     admin_message: str
     client_chat_id: int | None = None
     client_message: str | None = None
+    notice_id: int | None = None
 
 
 class AdminAppointmentService:
@@ -108,102 +118,115 @@ class AdminAppointmentService:
 
         return appointment.client_sketch_photo_file_id
 
-    async def confirm_appointment(
+    async def decide_appointment(
         self,
+        *,
+        actor_telegram_id: int,
         appointment_id: int,
+        action: str,
     ) -> AdminAppointmentActionResult:
-        appointment = await find_appointment_by_id(
-            session=self.session,
-            appointment_id=appointment_id,
+        unavailable = AdminAppointmentActionResult(
+            "unavailable", "Действие недоступно. Откройте нужную заявку заново."
         )
-
-        if not appointment:
-            return AdminAppointmentActionResult(
-                status="not_found",
-                admin_message="Заявка не найдена.",
-            )
-
-        if appointment.status != "pending":
-            return AdminAppointmentActionResult(
-                status="invalid_status",
-                admin_message="Подтвердить можно только заявку в статусе «ждёт подтверждения».",
-            )
-
-        slot_is_busy = await exists_confirmed_appointment_for_slot(
-            session=self.session,
-            appointment=appointment,
+        unknown = AdminAppointmentActionResult(
+            "unknown", "Исход действия не подтверждён. Проверьте статус заявки."
         )
+        if action not in {"confirm", "reject"} or not self.is_admin(actor_telegram_id):
+            return unavailable
 
-        if slot_is_busy:
-            return AdminAppointmentActionResult(
-                status="slot_busy",
-                admin_message="Этот слот уже занят другой подтверждённой заявкой.",
-            )
-
+        target = "confirmed" if action == "confirm" else "rejected"
         try:
-            confirmed_appointment = await change_appointment_status(
-                session=self.session,
-                appointment_id=appointment.id,
-                status="confirmed",
+            command = await acquire_operation(
+                self.session,
+                actor_id=actor_telegram_id,
+                action=action,
+                booking_id=appointment_id,
             )
-        except IntegrityError:
+            if command is None:
+                changed = await transition_pending_appointment(
+                    self.session, appointment_id, target
+                )
+            else:
+                try:
+                    async with self.session.begin_nested():
+                        changed = await transition_pending_appointment(
+                            self.session, appointment_id, target
+                        )
+                except IntegrityError as error:
+                    if not is_busy_slot_conflict(error):
+                        raise
+                    await commit_outcome(self.session, command, "slot_busy")
+                    return AdminAppointmentActionResult(
+                        "slot_busy",
+                        "Этот слот уже занят другой подтверждённой заявкой.",
+                    )
+            if not changed:
+                if command is None:
+                    await self.session.rollback()
+                appointment = await find_appointment_by_id(self.session, appointment_id)
+                if command is not None:
+                    await commit_outcome(
+                        self.session, command, "stale" if appointment else "unavailable"
+                    )
+                if appointment is None:
+                    return unavailable
+                current = self.appointment_formatter.format_status(appointment.status)
+                return AdminAppointmentActionResult(
+                    "stale", f"Действие не выполнено. Текущий статус: {current}."
+                )
+
+            # Materialize notification fields without holding a transaction over I/O.
+            appointment = await find_appointment_by_id(self.session, appointment_id)
+            if appointment is None:
+                return unknown
+            chat_id = self._get_client_chat_id(appointment)
+            content = (
+                self.build_confirmed_client_message(appointment)
+                if target == "confirmed"
+                else self.build_rejected_client_message()
+            )
+            notice_id = (
+                await record_decision_notice(
+                    self.session,
+                    command=command,
+                    appointment_id=appointment_id,
+                    kind=target,
+                    recipient_id=chat_id,
+                    content=content,
+                )
+                if command
+                else None
+            )
+            await commit_outcome(self.session, command, target, appointment_id)
             return AdminAppointmentActionResult(
-                status="slot_busy",
-                admin_message="Этот слот уже занят другой подтверждённой заявкой.",
+                target,
+                (
+                    "Заявка подтверждена."
+                    if target == "confirmed"
+                    else "Заявка отклонена."
+                ),
+                chat_id,
+                content,
+                notice_id,
             )
-
-        if not confirmed_appointment:
-            return AdminAppointmentActionResult(
-                status="not_found",
-                admin_message="Заявка не найдена.",
+        except IntegrityError as error:
+            if is_busy_slot_conflict(error):
+                return AdminAppointmentActionResult(
+                    "slot_busy", "Этот слот уже занят другой подтверждённой заявкой."
+                )
+            return unknown
+        except (SQLAlchemyError, OperationLost):
+            await self.session.rollback()
+            outcome = await fresh_owned_outcome(
+                self.session, self.session.info.get(SESSION_KEY)
             )
-
-        return AdminAppointmentActionResult(
-            status="confirmed",
-            admin_message="Заявка подтверждена.",
-            client_chat_id=self._get_client_chat_id(confirmed_appointment),
-            client_message=self.build_confirmed_client_message(confirmed_appointment),
-        )
-
-    async def reject_appointment(
-        self,
-        appointment_id: int,
-    ) -> AdminAppointmentActionResult:
-        appointment = await find_appointment_by_id(
-            session=self.session,
-            appointment_id=appointment_id,
-        )
-
-        if not appointment:
-            return AdminAppointmentActionResult(
-                status="not_found",
-                admin_message="Заявка не найдена.",
-            )
-
-        if appointment.status != "pending":
-            return AdminAppointmentActionResult(
-                status="invalid_status",
-                admin_message="Отклонить можно только заявку в статусе «ждёт подтверждения».",
-            )
-
-        rejected_appointment = await change_appointment_status(
-            session=self.session,
-            appointment_id=appointment.id,
-            status="rejected",
-        )
-
-        if not rejected_appointment:
-            return AdminAppointmentActionResult(
-                status="not_found",
-                admin_message="Заявка не найдена.",
-            )
-
-        return AdminAppointmentActionResult(
-            status="rejected",
-            admin_message="Заявка отклонена.",
-            client_chat_id=self._get_client_chat_id(rejected_appointment),
-            client_message=self.build_rejected_client_message(),
-        )
+            if outcome:
+                return AdminAppointmentActionResult("reconciled", outcome_text(outcome))
+            return unknown
+        finally:
+            # Failed or stale reads must not keep locks over Telegram calls.
+            if self.session.in_transaction():
+                await self.session.rollback()
 
     def build_admin_list_title(self, filter_text: str) -> str:
         if filter_text == "Ждут подтверждения":
@@ -275,10 +298,10 @@ class AdminAppointmentService:
         )
 
     def _get_client_chat_id(self, appointment: Appointment) -> int | None:
-        if not appointment.user:
-            return None
-
-        return appointment.user.telegram_id
+        telegram_id = appointment.user.telegram_id if appointment.user else None
+        if type(telegram_id) is int and telegram_id > 0:
+            return telegram_id
+        return None
 
     def _format_username(self, appointment: Appointment) -> str:
         if not appointment.user:

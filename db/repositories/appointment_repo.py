@@ -1,11 +1,11 @@
 from datetime import date, time
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from db.models import Appointment
+from db.models import Appointment, User
 
 BUSY_APPOINTMENT_STATUSES = ("pending", "confirmed")
 
@@ -21,6 +21,8 @@ async def create_appointment(
     client_comment: str | None = None,
     admin_comment: str | None = None,
     status: str = "pending",
+    *,
+    commit: bool = True,
 ) -> Appointment:
     appointment = Appointment(
         user_id=user_id,
@@ -36,6 +38,9 @@ async def create_appointment(
     )
 
     session.add(appointment)
+    if not commit:
+        await session.flush()
+        return appointment
 
     try:
         await session.commit()
@@ -59,6 +64,7 @@ async def find_appointment_by_id(
             selectinload(Appointment.user),
         )
         .where(Appointment.id == appointment_id)
+        .execution_options(populate_existing=True)
     )
     return result.scalar_one_or_none()
 
@@ -95,31 +101,38 @@ async def list_user_appointments(
     return list(result.scalars().all())
 
 
-async def change_appointment_status(
+async def transition_pending_appointment(
     session: AsyncSession,
     appointment_id: int,
     status: str,
-) -> Appointment | None:
-    appointment = await find_appointment_by_id(
-        session=session,
-        appointment_id=appointment_id,
+    *,
+    owner_telegram_id: int | None = None,
+) -> bool:
+    """Compare and swap inside the caller's transaction; never commit here."""
+    if (owner_telegram_id is None and status not in {"confirmed", "rejected"}) or (
+        owner_telegram_id is not None and status != "cancelled"
+    ):
+        raise ValueError("invalid appointment transition")
+    stmt = update(Appointment).where(
+        Appointment.id == appointment_id,
+        Appointment.status == "pending",
     )
+    if owner_telegram_id is not None:
+        stmt = stmt.where(Appointment.user.has(User.telegram_id == owner_telegram_id))
+    result = await session.execute(
+        stmt.values(status=status)
+        .returning(Appointment.id)
+        .execution_options(synchronize_session=False)
+    )
+    return result.scalar_one_or_none() is not None
 
-    if not appointment:
-        return None
 
-    appointment.status = status
-
-    try:
-        await session.commit()
-    except IntegrityError:
-        await session.rollback()
-        raise
-
-    await session.refresh(appointment)
-    return await find_appointment_by_id(
-        session=session,
-        appointment_id=appointment_id,
+def is_busy_slot_conflict(error: IntegrityError) -> bool:
+    cause = error.orig
+    return (
+        getattr(cause, "sqlite_errorname", None) == "SQLITE_CONSTRAINT_UNIQUE"
+        and str(cause)
+        == "UNIQUE constraint failed: appointments.appointment_date, appointments.appointment_time"
     )
 
 

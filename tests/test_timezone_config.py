@@ -1,4 +1,6 @@
+from contextlib import asynccontextmanager
 from datetime import date, datetime, timezone
+from types import SimpleNamespace
 
 import pytest
 
@@ -23,7 +25,7 @@ def test_bot_timezone_falls_back_when_env_is_invalid(monkeypatch) -> None:
 async def test_reminders_use_bot_timezone_today(monkeypatch) -> None:
     captured = {}
 
-    async def fake_list_tomorrow_confirmed_without_reminder(session, tomorrow):
+    async def fake_eligible_reminder_bookings(session, tomorrow, bot_id):
         captured["tomorrow"] = tomorrow
         return []
 
@@ -32,11 +34,18 @@ async def test_reminders_use_bot_timezone_today(monkeypatch) -> None:
         lambda: date(2026, 7, 2),
     )
     monkeypatch.setattr(
-        "services.reminder_service.list_tomorrow_confirmed_without_reminder",
-        fake_list_tomorrow_confirmed_without_reminder,
+        "services.reminder_service.eligible_reminder_bookings",
+        fake_eligible_reminder_bookings,
     )
 
-    sent_count = await ReminderService(session=None, bot=None).send_tomorrow_reminders()
+    @asynccontextmanager
+    async def sessions():
+        yield None
+
+    fence = SimpleNamespace(require_exclusive=lambda: None)
+    sent_count = await ReminderService(
+        sessions, bot=SimpleNamespace(id=1), fence=fence
+    ).send_tomorrow_reminders()
 
     assert sent_count == 0
     assert captured["tomorrow"] == date(2026, 7, 3)

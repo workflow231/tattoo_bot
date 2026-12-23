@@ -1,4 +1,5 @@
 from datetime import date, time
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy.exc import IntegrityError
@@ -75,7 +76,9 @@ async def test_create_pending_appointment_handles_busy_slot_race(monkeypatch) ->
         fake_create_appointment,
     )
 
-    result = await AppointmentService(session=None).create_pending_appointment(
+    result = await AppointmentService(
+        session=SimpleNamespace(info={})
+    ).create_pending_appointment(
         telegram_id=123,
         draft=AppointmentDraft(
             sketch_id=1,
@@ -119,7 +122,9 @@ async def test_create_pending_no_sketch_appointment_does_not_require_sketch(
         fake_create_appointment,
     )
 
-    result = await AppointmentService(session=None).create_pending_appointment(
+    result = await AppointmentService(
+        session=SimpleNamespace(info={})
+    ).create_pending_appointment(
         telegram_id=123,
         draft=AppointmentDraft(
             sketch_id=None,
@@ -144,7 +149,9 @@ async def test_create_pending_custom_sketch_requires_photo(monkeypatch) -> None:
         fake_get_or_create_user,
     )
 
-    result = await AppointmentService(session=None).create_pending_appointment(
+    result = await AppointmentService(
+        session=SimpleNamespace(info={})
+    ).create_pending_appointment(
         telegram_id=123,
         draft=AppointmentDraft(
             sketch_id=None,
@@ -188,7 +195,8 @@ async def test_create_pending_appointment_gets_or_creates_missing_user(
         fake_create_appointment,
     )
 
-    result = await AppointmentService(session="session").create_pending_appointment(
+    session = SimpleNamespace(info={})
+    result = await AppointmentService(session=session).create_pending_appointment(
         telegram_id=123,
         username="client",
         draft=AppointmentDraft(
@@ -200,7 +208,7 @@ async def test_create_pending_appointment_gets_or_creates_missing_user(
         ),
     )
 
-    assert calls == [("session", 123, "client")]
+    assert calls == [(session, 123, "client")]
     assert result["user_id"] == 1
     assert result["request_type"] == "no_sketch"
 

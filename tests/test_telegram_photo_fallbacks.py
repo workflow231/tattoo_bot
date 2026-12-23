@@ -68,10 +68,10 @@ async def test_admin_appointment_card_falls_back_when_client_photo_is_invalid() 
         card_text="Заявка #1",
     )
 
-    assert len(message.answers) == 2
+    assert len(message.answers) == 3
     assert message.answers[0]["text"] == "Заявка #1"
-    assert "Фото эскиза клиента сейчас недоступно." == message.answers[1]["text"]
-    assert bad_file_id not in message.answers[1]["text"]
+    assert "Фото эскиза клиента сейчас недоступно." == message.answers[2]["text"]
+    assert bad_file_id not in message.answers[2]["text"]
 
 
 @pytest.mark.anyio
@@ -94,6 +94,7 @@ async def test_admin_calendar_card_falls_back_when_client_photo_is_invalid() -> 
 class _FakeBot:
     def __init__(self, media_group_error=None) -> None:
         self.media_group_error = media_group_error
+        self.id = 1
 
     async def send_media_group(self, **kwargs) -> None:
         if self.media_group_error:
@@ -106,6 +107,7 @@ class _FakeMessage:
         self.answers = []
         self.photo_answers = []
         self.chat = SimpleNamespace(id=123)
+        self.from_user = SimpleNamespace(id=123)
         self.bot = _FakeBot(media_group_error=media_group_error)
 
     async def answer(self, text, **kwargs) -> None:
@@ -121,6 +123,7 @@ class _FakeMessage:
 class _FakeAdminAppointmentService:
     def __init__(self, photo_file_id: str | None) -> None:
         self.photo_file_id = photo_file_id
+        self.session = SimpleNamespace(in_transaction=lambda: False)
 
     async def get_client_sketch_photo_file_id(self, appointment_id: int) -> str | None:
         return self.photo_file_id

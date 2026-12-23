@@ -3,16 +3,25 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date, datetime, time
 
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from db.models import Appointment, Sketch, User
 from db.repositories.appointment_repo import (
-    change_appointment_status,
     create_appointment,
     find_user_appointment_by_id,
+    is_busy_slot_conflict,
     list_busy_times_for_date,
     list_user_appointments,
+    transition_pending_appointment,
+)
+from db.repositories.booking_operations import (
+    SESSION_KEY,
+    OperationLost,
+    acquire_operation,
+    commit_outcome,
+    fresh_owned_outcome,
+    outcome_text,
 )
 from db.repositories.schedule_repo import (
     find_temporary_day_off,
@@ -20,7 +29,12 @@ from db.repositories.schedule_repo import (
     list_blocked_slots_for_day,
 )
 from db.repositories.sketch_repo import get_sketch_by_id_with_style
-from db.repositories.user_repo import get_or_create_user, get_user_by_telegram_id
+from db.repositories.user_repo import (
+    get_or_create_user,
+    get_user_by_telegram_id,
+    upsert_booking_user,
+)
+from services.booking_draft import AppointmentDraft, draft_fingerprint
 from services.client_text_service import ClientTextService
 from services.working_hours_service import WorkingHoursService
 from utils.admin_calendar import MONTH_NAMES, iter_month_weeks, shift_month
@@ -28,16 +42,6 @@ from utils.timezone import today_in_bot_timezone
 
 DATE_FORMAT = "%d.%m.%Y"
 TIME_FORMAT = "%H:%M"
-
-
-@dataclass(frozen=True)
-class AppointmentDraft:
-    sketch_id: int | None
-    appointment_date: date
-    appointment_time: time
-    comment: str | None
-    request_type: str = "catalog_sketch"
-    client_sketch_photo_file_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -87,11 +91,50 @@ class AppointmentService:
         draft: AppointmentDraft,
         username: str | None = None,
     ) -> Appointment | None:
-        user, _ = await get_or_create_user(
-            session=self.session,
-            telegram_id=telegram_id,
-            username=username,
+        bound = self.session.info.get(SESSION_KEY)
+        if bound is not None and (
+            draft.draft_id is None
+            or bound.fingerprint != draft_fingerprint(bound.bot_id, telegram_id, draft)
+        ):
+            raise OperationLost()
+        command = await acquire_operation(
+            self.session, actor_id=telegram_id, action="create"
         )
+        if command is None:
+            return await self._create_pending_appointment(
+                telegram_id, draft, username, commit=True
+            )
+        try:
+            async with self.session.begin_nested():
+                appointment = await self._create_pending_appointment(
+                    telegram_id, draft, username, commit=False
+                )
+        except IntegrityError as error:
+            if not is_busy_slot_conflict(error):
+                raise
+            appointment = None
+        await commit_outcome(
+            self.session,
+            command,
+            "created" if appointment else "not_created",
+            appointment.id if appointment else None,
+        )
+        return appointment
+
+    async def _create_pending_appointment(
+        self,
+        telegram_id: int,
+        draft: AppointmentDraft,
+        username: str | None,
+        *,
+        commit: bool,
+    ) -> Appointment | None:
+        if commit:
+            user, _ = await get_or_create_user(
+                session=self.session, telegram_id=telegram_id, username=username
+            )
+        else:
+            user = await upsert_booking_user(self.session, telegram_id, username)
 
         if not user or not self.is_valid_request_type(draft.request_type):
             return None
@@ -134,8 +177,11 @@ class AppointmentService:
                 client_sketch_photo_file_id=draft.client_sketch_photo_file_id,
                 client_comment=draft.comment,
                 status="pending",
+                **({} if commit else {"commit": False}),
             )
         except IntegrityError:
+            if not commit:
+                raise
             return None
 
     async def get_available_time_texts(
@@ -349,30 +395,52 @@ class AppointmentService:
         telegram_id: int,
         appointment_id: int,
     ) -> str | None:
-        appointment = await self.get_current_user_appointment(
-            telegram_id=telegram_id,
-            appointment_id=appointment_id,
-        )
+        try:
+            command = await acquire_operation(
+                self.session,
+                actor_id=telegram_id,
+                action="cancel",
+                booking_id=appointment_id,
+            )
+            changed = await transition_pending_appointment(
+                self.session,
+                appointment_id,
+                "cancelled",
+                owner_telegram_id=telegram_id,
+            )
+            if changed:
+                await commit_outcome(self.session, command, "cancelled", appointment_id)
+                return ClientTextService().text("appointment_user_cancelled")
 
-        if not appointment:
-            return None
-
-        if appointment.status == "confirmed":
-            return ClientTextService().text("appointment_cancel_confirmed_not_allowed")
-
-        if appointment.status != "pending":
+            if command is None:
+                await self.session.rollback()
+            appointment = await self.get_current_user_appointment(
+                telegram_id=telegram_id, appointment_id=appointment_id
+            )
+            if command is not None:
+                await commit_outcome(
+                    self.session, command, "stale" if appointment else "unavailable"
+                )
+            if not appointment:
+                return None
+            if appointment.status == "confirmed":
+                return ClientTextService().text(
+                    "appointment_cancel_confirmed_not_allowed"
+                )
             return ClientTextService().text("appointment_cancel_unavailable")
-
-        cancelled_appointment = await change_appointment_status(
-            session=self.session,
-            appointment_id=appointment.id,
-            status="cancelled",
-        )
-
-        if not cancelled_appointment:
-            return None
-
-        return ClientTextService().text("appointment_user_cancelled")
+        except (SQLAlchemyError, OperationLost):
+            await self.session.rollback()
+            outcome = await fresh_owned_outcome(
+                self.session, self.session.info.get(SESSION_KEY)
+            )
+            if outcome:
+                return outcome_text(outcome)
+            return (
+                "Исход отмены не подтверждён. Проверьте статус в разделе «Мои заявки»."
+            )
+        finally:
+            if self.session.in_transaction():
+                await self.session.rollback()
 
     async def get_current_user_appointment(
         self,

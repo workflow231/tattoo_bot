@@ -1,9 +1,10 @@
 from aiogram import F, Router
 from aiogram.exceptions import TelegramAPIError, TelegramNetworkError
 from aiogram.fsm.context import FSMContext
-from aiogram.types import Message
-from sqlalchemy.ext.asyncio import AsyncSession
+from aiogram.types import CallbackQuery, Message
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from bot.appointment_actions import STALE_CARD, read_card_action
 from bot.keyboards import (
     ADMIN_ALL_APPOINTMENTS_BUTTON,
     ADMIN_APPOINTMENTS_BUTTON,
@@ -22,10 +23,14 @@ from bot.keyboards import (
     build_admin_appointment_card_keyboard,
     build_admin_appointment_filters_keyboard,
     build_admin_appointments_keyboard,
+    build_bound_appointment_actions,
     master_menu_kb,
 )
 from bot.states import AdminAppointmentState
+from db.repositories.booking_operations import SESSION_KEY
+from db.writer_fence import WriterFence
 from services.admin_appointment_service import AdminAppointmentService
+from services.notice_delivery import NOTICE_STATUS, NoticeDelivery
 
 router = Router()
 
@@ -200,22 +205,11 @@ async def view_admin_appointment_action(
         )
         return
 
-    if message.text == ADMIN_APPROVE_APPOINTMENT_BUTTON:
-        await _handle_admin_appointment_action(
-            session=session,
-            message=message,
-            state=state,
-            action="confirm",
-        )
-        return
-
-    if message.text == ADMIN_REJECT_APPOINTMENT_BUTTON:
-        await _handle_admin_appointment_action(
-            session=session,
-            message=message,
-            state=state,
-            action="reject",
-        )
+    if message.text in {
+        ADMIN_APPROVE_APPOINTMENT_BUTTON,
+        ADMIN_REJECT_APPOINTMENT_BUTTON,
+    }:
+        await message.answer(STALE_CARD)
         return
 
     await message.answer(
@@ -243,71 +237,45 @@ async def _send_client_contact(
         await message.answer("Заявка не найдена.")
         return
 
+    await session.rollback()
     await message.answer(
         contact_text,
         reply_markup=build_admin_appointment_card_keyboard(),
     )
 
 
-async def _handle_admin_appointment_action(
+@router.callback_query(F.data.regexp(r"^ta1:[cr]:"))
+async def decide_bound_appointment(
+    callback: CallbackQuery,
     session: AsyncSession,
-    message: Message,
-    state: FSMContext,
-    action: str,
+    writer_fence: WriterFence,
 ) -> None:
-    data = await state.get_data()
-    appointment_id = data.get("selected_admin_appointment_id")
-
-    if not appointment_id:
-        await message.answer("Заявка не выбрана.")
+    binding = read_card_action(callback)
+    if binding is None:
+        await callback.answer(STALE_CARD, show_alert=True)
         return
-
-    service = AdminAppointmentService(session=session)
-
-    if action == "confirm":
-        result = await service.confirm_appointment(appointment_id=appointment_id)
-    else:
-        result = await service.reject_appointment(appointment_id=appointment_id)
-
-    notification_sent = await _send_client_notification(
-        message=message,
-        chat_id=result.client_chat_id,
-        text=result.client_message,
-    )
-    admin_message = result.admin_message
-
-    if result.client_message and not notification_sent:
-        admin_message += "\n\nНе удалось отправить уведомление клиенту."
-
-    card_text = await service.get_appointment_card(appointment_id=appointment_id)
-
-    if card_text:
-        await _send_admin_appointment_card(
-            message=message,
-            service=service,
-            appointment_id=int(appointment_id),
-            card_text=admin_message + "\n\n" + card_text,
+    if SESSION_KEY not in session.info:
+        await callback.answer(
+            "Действие не подтверждено. Проверьте заявку.", show_alert=True
         )
         return
-
-    await state.clear()
-    await message.answer(admin_message, reply_markup=master_menu_kb)
-
-
-async def _send_client_notification(
-    message: Message,
-    chat_id: int | None,
-    text: str | None,
-) -> bool:
-    if not chat_id or not text:
-        return False
-
-    try:
-        await message.bot.send_message(chat_id=chat_id, text=text)
-    except (TelegramAPIError, TelegramNetworkError):
-        return False
-
-    return True
+    action, appointment_id = binding
+    result = await AdminAppointmentService(session=session).decide_appointment(
+        actor_telegram_id=callback.from_user.id,
+        appointment_id=appointment_id,
+        action="confirm" if action == "c" else "reject",
+    )
+    admin_message = result.admin_message
+    if result.notice_id is not None and session.bind is not None:
+        delivery = NoticeDelivery(
+            async_sessionmaker(session.bind), callback.bot, writer_fence
+        )
+        state = await delivery.dispatch(result.notice_id)
+        admin_message += "\n\n" + NOTICE_STATUS.get(state, NOTICE_STATUS["unknown"])
+    elif result.status == "reconciled":
+        admin_message += "\n\nСтатус уведомления: /reconcile_bookings."
+    await callback.message.answer(admin_message)
+    await callback.answer()
 
 
 async def _send_admin_appointment_card(
@@ -316,20 +284,30 @@ async def _send_admin_appointment_card(
     appointment_id: int,
     card_text: str,
 ) -> None:
+    photo_file_id = await service.get_client_sketch_photo_file_id(
+        appointment_id=appointment_id,
+    )
+    if service.session.in_transaction():
+        await service.session.rollback()
+
     await message.answer(
         card_text,
         reply_markup=build_admin_appointment_card_keyboard(),
     )
-
-    photo_file_id = await service.get_client_sketch_photo_file_id(
-        appointment_id=appointment_id,
+    await message.answer(
+        f"Заявка #{appointment_id}: решение",
+        reply_markup=build_bound_appointment_actions(
+            bot_id=message.bot.id,
+            actor_id=message.from_user.id,
+            appointment_id=appointment_id,
+            master=True,
+        ),
     )
-
     if photo_file_id:
         try:
             await message.answer_photo(
                 photo=photo_file_id,
-                caption="Эскиз клиента",
+                caption=f"Заявка #{appointment_id}: эскиз клиента",
                 reply_markup=build_admin_appointment_card_keyboard(),
             )
         except (TelegramAPIError, TelegramNetworkError):
@@ -349,6 +327,7 @@ async def _send_admin_appointments_list(
     service = AdminAppointmentService(session=session)
     appointments = await service.list_appointments_by_filter(filter_text=filter_text)
 
+    await session.rollback()
     await state.update_data(admin_appointment_filter=filter_text)
 
     if not appointments:
@@ -397,7 +376,11 @@ async def _handle_common_navigation(
 
 
 def _message_from_admin(session: AsyncSession, message: Message) -> bool:
-    if not message.from_user:
+    if (
+        not message.from_user
+        or message.chat.type != "private"
+        or message.chat.id != message.from_user.id
+    ):
         return False
 
     service = AdminAppointmentService(session=session)

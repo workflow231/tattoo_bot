@@ -1,6 +1,7 @@
 from datetime import datetime
 
 from sqlalchemy import select
+from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -84,6 +85,23 @@ async def _update_username_if_changed(
     user.username = username
     await session.commit()
     await session.refresh(user)
+
+
+async def upsert_booking_user(
+    session: AsyncSession, telegram_id: int, username: str | None
+) -> User:
+    """User identity from verified incoming command, in the same booking UoW."""
+    await session.execute(
+        insert(User)
+        .values(telegram_id=telegram_id, username=username)
+        .on_conflict_do_update(
+            index_elements=[User.telegram_id], set_={"username": username}
+        )
+    )
+    user = await get_user_by_telegram_id(session, telegram_id)
+    if user is None:
+        raise RuntimeError("booking owner unavailable after upsert")
+    return user
 
 
 async def check_user_is_admin(

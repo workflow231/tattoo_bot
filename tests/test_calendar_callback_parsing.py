@@ -1,6 +1,7 @@
 from types import SimpleNamespace
 
 import pytest
+from aiogram.types import Message
 
 import bot.handlers.admin_calendar as admin_calendar
 import bot.handlers.client_calendar as client_calendar
@@ -14,22 +15,16 @@ class FakeState:
         return {}
 
 
-class FakeMessage:
-    def __init__(self):
-        self.answers = []
-        self.edits = []
-
-    async def answer(self, text: str, **kwargs):
-        self.answers.append((text, kwargs))
-
-    async def edit_text(self, text: str, **kwargs):
-        self.edits.append((text, kwargs))
-
-
 class FakeCallback:
     def __init__(self, data: str, user_id: int = 123):
         self.data = data
-        self.message = FakeMessage()
+        self.message = Message.model_validate(
+            {
+                "message_id": 1,
+                "date": 1700000000,
+                "chat": {"id": user_id, "type": "private"},
+            }
+        )
         self.from_user = SimpleNamespace(id=user_id)
         self.answers = []
 

@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -114,7 +115,7 @@ async def test_admin_appointments_list_shows_first_page_only(monkeypatch) -> Non
     message = FakeMessage()
 
     await _send_admin_appointments_list(
-        session=None,
+        session=SimpleNamespace(rollback=AsyncMock()),
         message=message,
         state=state,
         filter_text="Все заявки",
@@ -148,7 +149,7 @@ async def test_admin_appointments_list_shows_second_page(monkeypatch) -> None:
     message = FakeMessage()
 
     await _send_admin_appointments_list(
-        session=None,
+        session=SimpleNamespace(rollback=AsyncMock()),
         message=message,
         state=state,
         filter_text="Все заявки",

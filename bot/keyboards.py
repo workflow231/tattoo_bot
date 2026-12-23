@@ -7,7 +7,8 @@ from aiogram.types import (
     ReplyKeyboardMarkup,
 )
 
-from db.models import Style, Sketch
+from bot.appointment_actions import card_action
+from db.models import Sketch, Style
 
 BACK_BUTTON = "⬅️ Назад"
 MAIN_MENU_BUTTON = "🏠 Главное меню"
@@ -312,7 +313,6 @@ def build_appointment_comment_keyboard() -> ReplyKeyboardMarkup:
 def build_appointment_confirm_keyboard() -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(
         keyboard=[
-            [KeyboardButton(text=CONFIRM_CREATE_REQUEST_BUTTON)],
             [
                 KeyboardButton(text=CHANGE_DATE_BUTTON),
                 KeyboardButton(text=CHANGE_TIME_BUTTON),
@@ -350,24 +350,15 @@ def build_my_appointments_keyboard(
     )
 
 
-def build_my_appointment_card_keyboard(can_cancel: bool = False) -> ReplyKeyboardMarkup:
-    keyboard = []
-
-    if can_cancel:
-        keyboard.append([KeyboardButton(text=CANCEL_APPOINTMENT_BUTTON)])
-
-    keyboard.extend(
-        [
+def build_my_appointment_card_keyboard() -> ReplyKeyboardMarkup:
+    return ReplyKeyboardMarkup(
+        keyboard=[
             [KeyboardButton(text=CHAT_WITH_MASTER_BUTTON)],
             [
                 KeyboardButton(text=BACK_BUTTON),
                 KeyboardButton(text=MAIN_MENU_BUTTON),
             ],
-        ]
-    )
-
-    return ReplyKeyboardMarkup(
-        keyboard=keyboard,
+        ],
         resize_keyboard=True,
     )
 
@@ -421,10 +412,6 @@ def build_admin_appointments_keyboard(
 def build_admin_appointment_card_keyboard() -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(
         keyboard=[
-            [
-                KeyboardButton(text=ADMIN_APPROVE_APPOINTMENT_BUTTON),
-                KeyboardButton(text=ADMIN_REJECT_APPOINTMENT_BUTTON),
-            ],
             [KeyboardButton(text=ADMIN_WRITE_CLIENT_BUTTON)],
             [
                 KeyboardButton(text=ADMIN_BACK_TO_APPOINTMENTS_BUTTON),
@@ -711,31 +698,46 @@ def build_admin_slot_inline_keyboard(slot_texts: list[str]) -> InlineKeyboardMar
     return InlineKeyboardMarkup(inline_keyboard=keyboard)
 
 
-def build_admin_calendar_appointment_card_inline_keyboard(
-    appointment_id: int,
+def build_bound_appointment_actions(
+    *, bot_id: int, actor_id: int, appointment_id: int, master: bool
 ) -> InlineKeyboardMarkup:
+    options = (
+        (
+            ("c", ADMIN_APPROVE_APPOINTMENT_BUTTON),
+            ("r", ADMIN_REJECT_APPOINTMENT_BUTTON),
+        )
+        if master
+        else (("x", CANCEL_APPOINTMENT_BUTTON),)
+    )
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [
                 InlineKeyboardButton(
-                    text=ADMIN_APPROVE_APPOINTMENT_BUTTON,
-                    callback_data=(
-                        f"{ADMIN_CALENDAR_CALLBACK_PREFIX}:confirm:{appointment_id}"
-                    ),
-                ),
-                InlineKeyboardButton(
-                    text=ADMIN_REJECT_APPOINTMENT_BUTTON,
-                    callback_data=(
-                        f"{ADMIN_CALENDAR_CALLBACK_PREFIX}:reject:{appointment_id}"
-                    ),
-                ),
-            ],
+                    text=label,
+                    callback_data=card_action(bot_id, actor_id, action, appointment_id),
+                )
+                for action, label in options
+            ]
+        ]
+    )
+
+
+def build_admin_calendar_appointment_card_inline_keyboard(
+    appointment_id: int,
+    *,
+    bot_id: int,
+    actor_id: int,
+) -> InlineKeyboardMarkup:
+    decisions = build_bound_appointment_actions(
+        bot_id=bot_id, actor_id=actor_id, appointment_id=appointment_id, master=True
+    )
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            *decisions.inline_keyboard,
             [
                 InlineKeyboardButton(
                     text=ADMIN_WRITE_CLIENT_BUTTON,
-                    callback_data=(
-                        f"{ADMIN_CALENDAR_CALLBACK_PREFIX}:client:{appointment_id}"
-                    ),
+                    callback_data=f"{ADMIN_CALENDAR_CALLBACK_PREFIX}:client:{appointment_id}",
                 )
             ],
             [

@@ -2,69 +2,26 @@ from unittest.mock import AsyncMock
 from datetime import date, time
 
 import pytest
-from sqlalchemy.exc import IntegrityError
 
 from services.admin_appointment_service import AdminAppointmentService
 
 
 @pytest.mark.anyio
-async def test_reject_appointment_rejects_only_pending(monkeypatch) -> None:
-    appointment = _appointment(status="confirmed")
-
-    async def fake_find_appointment_by_id(session, appointment_id):
-        return appointment
-
+async def test_decision_rechecks_admin_role_before_mutation(monkeypatch) -> None:
+    monkeypatch.setenv("ADMIN_IDS", "101")
     change_status = AsyncMock()
     monkeypatch.setattr(
-        "services.admin_appointment_service.find_appointment_by_id",
-        fake_find_appointment_by_id,
-    )
-    monkeypatch.setattr(
-        "services.admin_appointment_service.change_appointment_status",
+        "services.admin_appointment_service.transition_pending_appointment",
         change_status,
     )
 
-    result = await AdminAppointmentService(session=None).reject_appointment(
-        appointment_id=appointment.id,
+    result = await AdminAppointmentService(session=None).decide_appointment(
+        actor_telegram_id=102, appointment_id=1, action="reject"
     )
 
-    assert result.status == "invalid_status"
-    assert "ждёт подтверждения" in result.admin_message
+    assert result.status == "unavailable"
+    assert result.client_chat_id is None and result.client_message is None
     change_status.assert_not_awaited()
-
-
-@pytest.mark.anyio
-async def test_confirm_appointment_handles_unique_slot_violation(monkeypatch) -> None:
-    appointment = _appointment(status="pending")
-
-    async def fake_find_appointment_by_id(session, appointment_id):
-        return appointment
-
-    async def fake_exists_confirmed_appointment_for_slot(session, appointment):
-        return False
-
-    async def fake_change_appointment_status(session, appointment_id, status):
-        raise IntegrityError("statement", {}, Exception("unique"))
-
-    monkeypatch.setattr(
-        "services.admin_appointment_service.find_appointment_by_id",
-        fake_find_appointment_by_id,
-    )
-    monkeypatch.setattr(
-        "services.admin_appointment_service.exists_confirmed_appointment_for_slot",
-        fake_exists_confirmed_appointment_for_slot,
-    )
-    monkeypatch.setattr(
-        "services.admin_appointment_service.change_appointment_status",
-        fake_change_appointment_status,
-    )
-
-    result = await AdminAppointmentService(session=None).confirm_appointment(
-        appointment_id=appointment.id,
-    )
-
-    assert result.status == "slot_busy"
-    assert result.admin_message == "Этот слот уже занят другой подтверждённой заявкой."
 
 
 def test_admin_card_formats_custom_sketch_request() -> None:
